@@ -41,12 +41,18 @@
 	<array>
 		<string>INPlayMediaIntent</string>
 	</array>
+	<key>INSupportedMediaCategories</key>
+	<array>
+		<string>INMediaCategoryMusic</string>
+	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Cassette can play songs already on this iPhone when you allow access. Music stays on your device.</string>
+	<key>NSSiriUsageDescription</key>
+	<string>Siri can find and play songs, folders, albums and artists from your Cassette library.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
