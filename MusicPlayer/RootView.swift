@@ -263,8 +263,8 @@ struct RootView: View {
         #if os(macOS)
         .toolbarBackground(.visible, for: .windowToolbar)
         #endif
-        .confirmationDialog("Reset your library?", isPresented: $showResetConfirmation, titleVisibility: .visible) {
-            Button("Reset Library", role: .destructive, action: resetLibrary)
+        .alert("Reset your library?", isPresented: $showResetConfirmation) {
+            Button("Reset", role: .destructive, action: resetLibrary)
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("All folders and songs are removed from Cassette. Your music files are not deleted. You can add folders again at any time.")
