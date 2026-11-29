@@ -4,10 +4,11 @@ import Intents
 import MediaPlayer
 import UIKit
 
-/// CarPlay Audio templates: library browse, favorites, on-device songs, search (text), now playing.
+/// CarPlay Audio templates: library browse, favorites, artists, now playing.
+/// CarPlay doesn't give audio apps a typed search screen; voice search goes through Siri
+/// (`SiriMediaHandler`), and Artists gives a quick way to browse by tapping.
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     private var interfaceController: CPInterfaceController?
-    private var searchTemplate: CPSearchTemplate?
 
     func templateApplicationScene(
         _ templateApplicationScene: CPTemplateApplicationScene,
@@ -24,7 +25,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didDisconnectInterfaceController interfaceController: CPInterfaceController
     ) {
         self.interfaceController = nil
-        searchTemplate = nil
     }
 
     @MainActor
@@ -35,29 +35,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let favorites = CPListTemplate(title: "Favorites", sections: [favoritesSection()])
         favorites.tabImage = UIImage(systemName: "heart.fill")
 
-        let search = CPSearchTemplate()
-        search.delegate = self
-        searchTemplate = search
+        let artists = CPListTemplate(title: "Artists", sections: [artistsSection()])
+        artists.tabImage = UIImage(systemName: "music.mic")
 
-        let searchList = CPListTemplate(title: "Search", sections: [
-            CPListSection(items: [
-                CPListItem(text: "Search songs, artists, albums", detailText: "Say a title to Siri, or type here")
-            ])
-        ])
-        searchList.tabImage = UIImage(systemName: "magnifyingglass")
-        if let item = searchList.sections.first?.items.first as? CPListItem {
-            item.handler = { [weak self] _, completion in
-                guard let self, let search = self.searchTemplate else {
-                    completion()
-                    return
-                }
-                self.interfaceController?.pushTemplate(search, animated: true) { _, _ in
-                    completion()
-                }
-            }
-        }
-
-        return CPTabBarTemplate(templates: [library, favorites, searchList])
+        return CPTabBarTemplate(templates: [library, favorites, artists])
     }
 
     @MainActor
@@ -103,6 +84,43 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     @MainActor
+    private func showNowPlaying(_ completion: @escaping () -> Void) {
+        guard let controller = interfaceController,
+              !(controller.topTemplate is CPNowPlayingTemplate) else {
+            completion()
+            return
+        }
+        controller.pushTemplate(CPNowPlayingTemplate.shared, animated: true) { _, _ in completion() }
+    }
+
+    @MainActor
+    private func artistsSection() -> CPListSection {
+        let byArtist = Dictionary(grouping: AppModel.shared.allTracks) { $0.artist }
+        let names = byArtist.keys
+            .filter { !$0.isEmpty }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        let items: [CPListItem] = names.prefix(CPListTemplate.maximumItemCount).map { name in
+            let tracks = (byArtist[name] ?? []).sorted {
+                if $0.album != $1.album { return $0.album.localizedCaseInsensitiveCompare($1.album) == .orderedAscending }
+                return $0.trackNumber < $1.trackNumber
+            }
+            let item = CPListItem(text: name, detailText: tracks.count == 1 ? "1 song" : "\(tracks.count) songs")
+            item.accessoryType = .disclosureIndicator
+            item.handler = { [weak self] _, completion in
+                Task { @MainActor in
+                    let template = CPListTemplate(title: name, sections: [self?.tracksSection(tracks) ?? CPListSection(items: [])])
+                    self?.interfaceController?.pushTemplate(template, animated: true) { _, _ in completion() }
+                }
+            }
+            return item
+        }
+        if items.isEmpty {
+            return CPListSection(items: [CPListItem(text: "No artists yet", detailText: "Add folders or songs in Cassette")])
+        }
+        return CPListSection(items: items)
+    }
+
+    @MainActor
     private func favoritesSection() -> CPListSection {
         tracksSection(AppModel.shared.favoriteTracks)
     }
@@ -112,10 +130,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let limited = Array(tracks.prefix(50))
         let items: [CPListItem] = limited.map { track in
             let item = CPListItem(text: track.title, detailText: track.artist)
-            item.handler = { _, completion in
+            item.handler = { [weak self] _, completion in
                 Task { @MainActor in
                     AppModel.shared.playSongInItsFolder(track)
-                    completion()
+                    self?.showNowPlaying(completion)
                 }
             }
             return item
@@ -125,44 +143,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
         return CPListSection(items: items)
     }
-}
-
-extension CarPlaySceneDelegate: CPSearchTemplateDelegate {
-    func searchTemplate(
-        _ searchTemplate: CPSearchTemplate,
-        updatedSearchText searchText: String,
-        completionHandler: @escaping ([CPListItem]) -> Void
-    ) {
-        Task { @MainActor in
-            let results = Array(
-                LibrarySearch.ranked(AppModel.shared.allTracks, query: searchText) {
-                    [$0.title, $0.artist, $0.album]
-                }.prefix(25)
-            )
-            let items: [CPListItem] = results.map { track in
-                let item = CPListItem(text: track.title, detailText: "\(track.artist) · \(track.album)")
-                item.handler = { _, completion in
-                    Task { @MainActor in
-                        AppModel.shared.playSongInItsFolder(track)
-                        completion()
-                    }
-                }
-                return item
-            }
-            completionHandler(items)
-        }
-    }
-
-    func searchTemplate(
-        _ searchTemplate: CPSearchTemplate,
-        selectedResult item: CPListItem,
-        completionHandler: @escaping () -> Void
-    ) {
-        // Playback is handled by each CPListItem.handler; acknowledge selection.
-        completionHandler()
-    }
-
-    func searchTemplateSearchButtonPressed(_ searchTemplate: CPSearchTemplate) {}
 }
 
 /// Siri / media intent support — voice-first CarPlay search path.

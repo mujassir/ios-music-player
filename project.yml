@@ -8,7 +8,7 @@ options:
   groupSortPosition: top
 settings:
   SWIFT_VERSION: "5.0"
-  MARKETING_VERSION: "1.1.1"
+  MARKETING_VERSION: "1.2.0"
   CURRENT_PROJECT_VERSION: "2"
   SWIFT_STRICT_CONCURRENCY: minimal
   CODE_SIGN_STYLE: Automatic
@@ -53,6 +53,11 @@ targets:
           - audio
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneClassName: CPTemplateApplicationScene
+                UISceneConfigurationName: CassetteCarPlay
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
         CFBundleDocumentTypes:
           - CFBundleTypeName: Audio
             CFBundleTypeRole: Viewer
@@ -76,6 +81,7 @@ targets:
       path: Config/iOS.entitlements
       properties:
         com.apple.developer.siri: true
+        com.apple.developer.carplay-audio: true
         com.apple.security.application-groups:
           - group.com.mujassir.Cassette
     scheme:
