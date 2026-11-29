@@ -8,8 +8,8 @@ options:
   groupSortPosition: top
 settings:
   SWIFT_VERSION: "5.0"
-  MARKETING_VERSION: "1.1.0"
-  CURRENT_PROJECT_VERSION: "3"
+  MARKETING_VERSION: "1.1.1"
+  CURRENT_PROJECT_VERSION: "1"
   SWIFT_STRICT_CONCURRENCY: minimal
   CODE_SIGN_STYLE: Automatic
   DEVELOPMENT_TEAM: KMW97A6XG2
@@ -42,15 +42,14 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
+        LSSupportsOpeningDocumentsInPlace: true
+        INIntentsSupported:
+          - INPlayMediaIntent
         NSAppleMusicUsageDescription: Cassette can play songs already on this iPhone when you allow access. Music stays on your device.
         UIBackgroundModes:
           - audio
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
-          CPTemplateApplicationSceneSessionRoleApplication:
-            - UISceneClassName: CPTemplateApplicationScene
-              UISceneConfigurationName: CassetteCarPlay
-              UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
         CFBundleDocumentTypes:
           - CFBundleTypeName: Audio
             CFBundleTypeRole: Viewer
@@ -75,8 +74,6 @@ targets:
       properties:
         com.apple.security.application-groups:
           - group.com.mujassir.Cassette
-        com.apple.developer.carplay-audio: true
-        com.apple.developer.playable-content: true
     scheme:
       gatherCoverageData: false
   CassetteWidgets:

@@ -37,29 +37,20 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
-	<key>ITSAppUsesNonExemptEncryption</key>
-	<false/>
 	<key>INIntentsSupported</key>
 	<array>
 		<string>INPlayMediaIntent</string>
 	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Cassette can play songs already on this iPhone when you allow access. Music stays on your device.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<true/>
-		<key>CPTemplateApplicationSceneSessionRoleApplication</key>
-		<array>
-			<dict>
-				<key>UISceneClassName</key>
-				<string>CPTemplateApplicationScene</string>
-				<key>UISceneConfigurationName</key>
-				<string>CassetteCarPlay</string>
-				<key>UISceneDelegateClassName</key>
-				<string>$(PRODUCT_MODULE_NAME).CarPlaySceneDelegate</string>
-			</dict>
-		</array>
 	</dict>
 	<key>UIBackgroundModes</key>
 	<array>
