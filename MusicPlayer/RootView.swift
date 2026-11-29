@@ -106,19 +106,26 @@ struct RootView: View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             List(selection: $selectedSidebarID) {
                 Section {
-                    sidebarSpecialRow(
-                        id: SidebarSpecial.favorites.rawValue,
-                        title: "Favorites",
-                        systemImage: "heart.fill",
-                        count: app.favoriteTracks.count
-                    )
+                    // Shown once at least one song has been marked with the heart.
+                    if !app.favoriteTracks.isEmpty {
+                        sidebarSpecialRow(
+                            id: SidebarSpecial.favorites.rawValue,
+                            title: "Favorites",
+                            systemImage: "heart.fill",
+                            count: app.favoriteTracks.count
+                        )
+                    }
                     #if os(iOS)
-                    sidebarSpecialRow(
-                        id: SidebarSpecial.onThisPhone.rawValue,
-                        title: "On This iPhone",
-                        systemImage: "iphone",
-                        count: app.mediaLibrary.tracks.count
-                    )
+                    // Shown only once songs from the Music app have been added
+                    // ("Use Songs on This iPhone" below asks for access).
+                    if !app.mediaLibrary.tracks.isEmpty {
+                        sidebarSpecialRow(
+                            id: SidebarSpecial.onThisPhone.rawValue,
+                            title: "On This iPhone",
+                            systemImage: "iphone",
+                            count: app.mediaLibrary.tracks.count
+                        )
+                    }
                     #endif
                 }
                 ForEach(sidebarFolders) { item in
@@ -173,9 +180,13 @@ struct RootView: View {
                         .foregroundStyle(.secondary)
                 } else if isSearching {
                     ForEach(matchingSongs) { track in
-                        Button(track.title) {
+                        Button {
                             playFromSearch(track)
+                        } label: {
+                            Text(highlighted(track.title))
+                                .foregroundStyle(Color.primary)
                         }
+                        .tint(.primary)
                     }
                 }
             }
@@ -307,6 +318,27 @@ struct RootView: View {
         Array(LibrarySearch.ranked(app.allTracks, query: query) { [$0.title, $0.artist, $0.album] }.prefix(10))
     }
 
+    /// The title with each part that matches the search typed in bold on a light highlight,
+    /// ignoring case and accents. Matches the whole phrase first, then each word on its own.
+    private func highlighted(_ title: String) -> AttributedString {
+        var text = AttributedString(title)
+        let phrase = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !phrase.isEmpty else { return text }
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        let terms = text.range(of: phrase, options: options) != nil
+            ? [phrase]
+            : phrase.split(whereSeparator: \.isWhitespace).map(String.init)
+        for term in terms {
+            var start = text.startIndex
+            while start < text.endIndex, let range = text[start...].range(of: term, options: options) {
+                text[range].inlinePresentationIntent = .stronglyEmphasized
+                text[range].backgroundColor = Color.yellow.opacity(0.35)
+                start = range.upperBound
+            }
+        }
+        return text
+    }
+
     private var searchResultPanel: some View {
         VStack(alignment: .leading, spacing: 2) {
             if matchingSongs.isEmpty {
@@ -321,7 +353,7 @@ struct RootView: View {
                         selectedSearchIndex = index
                         playFromSearch(track)
                     } label: {
-                        Text(track.title)
+                        Text(highlighted(track.title))
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 6)
@@ -346,13 +378,15 @@ struct RootView: View {
     }
 
     private func sidebarSpecialRow(id: String, title: String, systemImage: String, count: Int) -> some View {
-        HStack {
-            Label(title, systemImage: systemImage)
-            Spacer(minLength: 8)
-            Text("\(count)")
-                .foregroundStyle(.secondary)
+        NavigationLink(value: id) {
+            HStack {
+                Label(title, systemImage: systemImage)
+                Spacer(minLength: 8)
+                Text("\(count)")
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 8)
         }
-        .padding(.vertical, 8)
         .tag(id as String?)
     }
 
@@ -911,6 +945,16 @@ struct MiniPlayer: View {
     var onBack: (() -> Void)? = nil
     var canGoBack = false
 
+    /// Space between the bar's contents and the screen edges, so the seek bar and
+    /// buttons clear the phone's rounded corners.
+    private var edgeInset: CGFloat {
+        #if os(iOS)
+        reservesHomeArea ? 16 : 8
+        #else
+        8
+        #endif
+    }
+
     private var cardColor: Color {
         colorScheme == .dark ? Color(white: 0.15) : Color(white: 0.90)
     }
@@ -932,14 +976,14 @@ struct MiniPlayer: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, edgeInset + 8)
                 .padding(.top, 14)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     onOpenPlayer?()
                 }
                 SeekBar(barHeight: 36)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, edgeInset)
                 HStack(spacing: usesSystemIcons ? 0 : 20) {
                     if usesSystemIcons {
                         barButton("magnifyingglass", label: "Search", expands: true) {
@@ -984,7 +1028,7 @@ struct MiniPlayer: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, edgeInset)
                 .padding(.bottom, 12)
             }
             .modifier(HomeAreaPadding(enabled: reservesHomeArea))

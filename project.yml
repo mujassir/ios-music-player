@@ -53,6 +53,11 @@ targets:
           - audio
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneClassName: CPTemplateApplicationScene
+                UISceneConfigurationName: CassetteCarPlay
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
         CFBundleDocumentTypes:
           - CFBundleTypeName: Audio
             CFBundleTypeRole: Viewer
@@ -76,6 +81,7 @@ targets:
       path: Config/iOS.entitlements
       properties:
         com.apple.developer.siri: true
+        com.apple.developer.carplay-audio: true
         com.apple.security.application-groups:
           - group.com.mujassir.Cassette
     scheme:
