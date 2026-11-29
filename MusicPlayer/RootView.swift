@@ -21,7 +21,6 @@ struct RootView: View {
     @State private var didOpenRestoredFolder = false
     @State private var showPlayer = false
     @State private var showFolderPicker = false
-    @State private var showFilePicker = false
     @State private var showResetConfirmation = false
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
     #if os(iOS)
@@ -40,7 +39,6 @@ struct RootView: View {
             if libraryIsEmpty {
                 WelcomeView(
                     chooseFolder: chooseFolder,
-                    addFiles: chooseFiles,
                     useOnDeviceLibrary: {
                         Task { await app.mediaLibrary.requestAccessAndLoad() }
                     }
@@ -58,9 +56,6 @@ struct RootView: View {
         .background {
             FolderPickerPresenter(isPresented: $showFolderPicker) { urls in
                 app.library.add(urls: urls)
-            }
-            FilePickerPresenter(isPresented: $showFilePicker) { urls in
-                app.library.importAudioFiles(urls)
             }
         }
         .onOpenURL { url in
@@ -127,9 +122,6 @@ struct RootView: View {
                 Section {
                     Button(action: chooseFolder) {
                         Label("Add Folder", systemImage: "folder.badge.plus")
-                    }
-                    Button(action: chooseFiles) {
-                        Label("Add Files", systemImage: "doc.badge.plus")
                     }
                     #if os(iOS)
                     Button {
@@ -438,14 +430,6 @@ struct RootView: View {
         showFolderPicker = true
         #endif
     }
-
-    private func chooseFiles() {
-        #if os(macOS)
-        app.library.pickAudioFiles()
-        #else
-        showFilePicker = true
-        #endif
-    }
 }
 
 private enum SidebarSpecial: String {
@@ -467,7 +451,6 @@ private struct SidebarFolder: Identifiable, Hashable {
 
 private struct WelcomeView: View {
     var chooseFolder: () -> Void
-    var addFiles: () -> Void
     var useOnDeviceLibrary: () -> Void
 
     var body: some View {
@@ -484,9 +467,6 @@ private struct WelcomeView: View {
             VStack(spacing: 12) {
                 Button("Choose Music Folder", action: chooseFolder)
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                Button("Add Audio Files", action: addFiles)
-                    .buttonStyle(.bordered)
                     .controlSize(.large)
                 #if os(iOS)
                 Button("Use Songs on This iPhone", action: useOnDeviceLibrary)
@@ -1436,51 +1416,6 @@ private struct FolderPickerPresenter: UIViewControllerRepresentable {
     }
 }
 
-private struct FilePickerPresenter: UIViewControllerRepresentable {
-    @Binding var isPresented: Bool
-    var onPick: ([URL]) -> Void
-
-    private static var audioTypes: [UTType] {
-        var types: [UTType] = [.audio, .mp3, .mpeg4Audio, .aiff, .wav]
-        if let flac = UTType(filenameExtension: "flac") { types.append(flac) }
-        if let aac = UTType(filenameExtension: "aac") { types.append(aac) }
-        return types
-    }
-
-    func makeUIViewController(context: Context) -> UIViewController {
-        UIViewController()
-    }
-
-    func updateUIViewController(_ controller: UIViewController, context: Context) {
-        guard isPresented, controller.presentedViewController == nil else { return }
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: Self.audioTypes, asCopy: false)
-        picker.allowsMultipleSelection = true
-        picker.delegate = context.coordinator
-        context.coordinator.parent = self
-        controller.present(picker, animated: true)
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
-    }
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        var parent: FilePickerPresenter
-
-        init(parent: FilePickerPresenter) {
-            self.parent = parent
-        }
-
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            parent.isPresented = false
-            parent.onPick(urls)
-        }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            parent.isPresented = false
-        }
-    }
-}
 #endif
 
 #if os(macOS)
