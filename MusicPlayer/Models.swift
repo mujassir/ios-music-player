@@ -10,6 +10,21 @@ struct MusicFolder: Identifiable, Codable, Hashable {
     var bookmarkData: Data
 }
 
+/// Where a playable track comes from. Favorites and resume use `stableKey`, not ephemeral UUIDs.
+enum TrackSource: Codable, Hashable {
+    case folder(folderID: UUID, relativePath: String)
+    case mediaItem(persistentID: UInt64)
+
+    var stableKey: String {
+        switch self {
+        case let .folder(folderID, relativePath):
+            return "folder:\(folderID.uuidString):\(relativePath)"
+        case let .mediaItem(persistentID):
+            return "media:\(persistentID)"
+        }
+    }
+}
+
 struct Track: Identifiable, Codable, Hashable {
     var id: UUID
     var folderID: UUID
@@ -22,6 +37,19 @@ struct Track: Identifiable, Codable, Hashable {
     var artworkFilename: String?
     var modifiedAt: Date?
     var createdAt: Date?
+    /// Set for Apple Media Library items; folder tracks leave this nil.
+    var mediaPersistentID: UInt64? = nil
+
+    var source: TrackSource {
+        if let mediaPersistentID {
+            return .mediaItem(persistentID: mediaPersistentID)
+        }
+        return .folder(folderID: folderID, relativePath: relativePath)
+    }
+
+    var stableKey: String { source.stableKey }
+
+    var isMediaLibraryItem: Bool { mediaPersistentID != nil }
 }
 
 enum SongSort: String, CaseIterable, Identifiable {

@@ -8,8 +8,8 @@ options:
   groupSortPosition: top
 settings:
   SWIFT_VERSION: "5.0"
-  MARKETING_VERSION: "1.1.0"
-  CURRENT_PROJECT_VERSION: "3"
+  MARKETING_VERSION: "1.1.1"
+  CURRENT_PROJECT_VERSION: "1"
   SWIFT_STRICT_CONCURRENCY: minimal
   CODE_SIGN_STYLE: Automatic
   DEVELOPMENT_TEAM: KMW97A6XG2
@@ -21,6 +21,10 @@ targets:
       - path: MusicPlayer
         excludes:
           - macOS/**
+    dependencies:
+      - target: CassetteWidgets
+      - sdk: CarPlay.framework
+      - sdk: Intents.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mujassir.Cassette
@@ -38,20 +42,24 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
-        UIBackgroundModes:
-          - audio
-        NSSiriUsageDescription: Siri can find and play songs, folders, albums and artists from your Cassette library.
+        LSSupportsOpeningDocumentsInPlace: true
         INIntentsSupported:
           - INPlayMediaIntent
-        INSupportedMediaCategories:
-          - INMediaCategoryMusic
+        NSAppleMusicUsageDescription: Cassette can play songs already on this iPhone when you allow access. Music stays on your device.
+        UIBackgroundModes:
+          - audio
         UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: false
-          UISceneConfigurations:
-            CPTemplateApplicationSceneSessionRoleApplication:
-              - UISceneClassName: CPTemplateApplicationScene
-                UISceneConfigurationName: CarPlay
-                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlaySceneDelegate
+          UIApplicationSupportsMultipleScenes: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Audio
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.audio
+              - public.mp3
+              - public.mpeg-4-audio
+              - com.microsoft.waveform-audio
+              - public.aiff-audio
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -64,15 +72,43 @@ targets:
     entitlements:
       path: Config/iOS.entitlements
       properties:
-        com.apple.developer.carplay-audio: true
-        com.apple.developer.siri: true
+        com.apple.security.application-groups:
+          - group.com.mujassir.Cassette
     scheme:
       gatherCoverageData: false
+  CassetteWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: CassetteWidgets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mujassir.Cassette.widgets
+        PRODUCT_NAME: CassetteWidgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_ENTITLEMENTS: Config/CassetteWidgets.entitlements
+        INFOPLIST_KEY_CFBundleDisplayName: Cassette
+        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+    info:
+      path: Config/CassetteWidgets-Info.plist
+      properties:
+        CFBundleDisplayName: Cassette
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Config/CassetteWidgets.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.mujassir.Cassette
   CassetteMac:
     type: application
     platform: macOS
     sources:
       - path: MusicPlayer
+        excludes:
+          - CarPlaySceneDelegate.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mujassir.Cassette
@@ -89,6 +125,8 @@ targets:
         com.apple.security.app-sandbox: true
         com.apple.security.files.user-selected.read-only: true
         com.apple.security.files.bookmarks.app-scope: true
+        com.apple.security.application-groups:
+          - group.com.mujassir.Cassette
     scheme:
       gatherCoverageData: false
 schemes:
@@ -96,6 +134,7 @@ schemes:
     build:
       targets:
         Cassette: all
+        CassetteWidgets: all
     run:
       config: Debug
   CassetteMac:

@@ -10,6 +10,53 @@ import AppKit
 typealias PlatformImage = NSImage
 #endif
 
+enum ListeningMode: String, Codable, CaseIterable {
+    case music
+    case audiobook
+
+    var label: String {
+        switch self {
+        case .music: return "Music"
+        case .audiobook: return "Audiobook"
+        }
+    }
+}
+
+enum EQPreset: String, Codable, CaseIterable, Identifiable {
+    case off
+    case bassBoost
+    case trebleBoost
+    case spokenWord
+    case flat
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .bassBoost: return "Bass Boost"
+        case .trebleBoost: return "Treble Boost"
+        case .spokenWord: return "Spoken Word"
+        case .flat: return "Flat"
+        }
+    }
+
+    /// Gains in dB for a 3-band EQ (low / mid / high).
+    var gains: (Float, Float, Float) {
+        switch self {
+        case .off, .flat: return (0, 0, 0)
+        case .bassBoost: return (6, 0, -1)
+        case .trebleBoost: return (-1, 0, 5)
+        case .spokenWord: return (-2, 3, 4)
+        }
+    }
+}
+
+enum SleepTimerOption: Equatable {
+    case minutes(Int)
+    case endOfTrack
+}
+
 @MainActor
 final class PlayerController: ObservableObject {
     @Published private(set) var queue: [Track] = []
@@ -20,16 +67,40 @@ final class PlayerController: ObservableObject {
     @Published var shuffle = false
     @Published var repeatMode: RepeatMode = .off
     @Published var isScrubbing = false
+    @Published var listeningMode: ListeningMode = .music
+    @Published var playbackRate: Float = 1.0
+    @Published var eqPreset: EQPreset = .off {
+        didSet { UserDefaults.standard.set(eqPreset.rawValue, forKey: Self.eqKey) }
+    }
+    @Published var gaplessEnabled = true {
+        didSet { UserDefaults.standard.set(gaplessEnabled, forKey: Self.gaplessKey) }
+    }
+    @Published private(set) var sleepEndsAt: Date?
+    @Published private(set) var sleepRemaining: TimeInterval?
 
     private let library: LibraryStore
+    private let mediaLibrary: MediaLibraryStore
+    private let bookProgress: BookProgressStore
     private let player = AVPlayer()
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
     private var didRestore = false
+    private var sleepTask: Task<Void, Never>?
+    private var fadeTask: Task<Void, Never>?
+    private let skipBackwardSeconds: TimeInterval = 15
+    private let skipForwardSeconds: TimeInterval = 30
 
-    init(library: LibraryStore) {
+    init(library: LibraryStore, mediaLibrary: MediaLibraryStore, bookProgress: BookProgressStore) {
         self.library = library
+        self.mediaLibrary = mediaLibrary
+        self.bookProgress = bookProgress
+        if let raw = UserDefaults.standard.string(forKey: Self.eqKey), let preset = EQPreset(rawValue: raw) {
+            eqPreset = preset
+        }
+        if UserDefaults.standard.object(forKey: Self.gaplessKey) != nil {
+            gaplessEnabled = UserDefaults.standard.bool(forKey: Self.gaplessKey)
+        }
         configureSession()
         #if os(iOS)
         configureRemoteCommands()
@@ -45,6 +116,8 @@ final class PlayerController: ObservableObject {
         return queue[currentIndex]
     }
 
+    var sleepTimerActive: Bool { sleepEndsAt != nil }
+
     func restore() {
         guard !didRestore else { return }
         didRestore = true
@@ -52,11 +125,20 @@ final class PlayerController: ObservableObject {
               let resume = try? JSONDecoder().decode(ResumeState.self, from: data) else {
             return
         }
-        let restored = resume.queueIDs.compactMap { id in library.tracks.first { $0.id == id } }
+        let catalog = library.tracks + mediaLibrary.tracks
+        let restored: [Track]
+        if !resume.queueKeys.isEmpty {
+            let byKey = Dictionary(uniqueKeysWithValues: catalog.map { ($0.stableKey, $0) })
+            restored = resume.queueKeys.compactMap { byKey[$0] }
+        } else {
+            restored = resume.queueIDs.compactMap { id in catalog.first { $0.id == id } }
+        }
         guard !restored.isEmpty else { return }
         queue = restored
         shuffle = resume.shuffle
         repeatMode = resume.repeatMode
+        listeningMode = resume.listeningMode ?? .music
+        playbackRate = resume.playbackRate ?? 1
         let index = restored.indices.contains(resume.index) ? resume.index : 0
         #if os(macOS)
         load(index: index, autoplay: true, time: resume.time)
@@ -68,7 +150,7 @@ final class PlayerController: ObservableObject {
     func play(tracks: [Track], startingAt track: Track) {
         guard !tracks.isEmpty else { return }
         var ordered = tracks
-        if shuffle {
+        if listeningMode == .music, shuffle {
             ordered.shuffle()
             if let index = ordered.firstIndex(where: { $0.id == track.id }), index != 0 {
                 ordered.swapAt(0, index)
@@ -76,7 +158,12 @@ final class PlayerController: ObservableObject {
         }
         queue = ordered
         guard let index = ordered.firstIndex(where: { $0.id == track.id }) else { return }
-        load(index: index, autoplay: true, time: 0)
+        var startTime: TimeInterval = 0
+        if listeningMode == .audiobook, let saved = bookProgress.progress(for: track) {
+            startTime = saved.position
+            playbackRate = saved.rate
+        }
+        load(index: index, autoplay: true, time: startTime)
     }
 
     /// Stops playback and empties the queue (used when the library is reset).
@@ -96,33 +183,63 @@ final class PlayerController: ObservableObject {
     }
 
     func toggle() {
-        if isPlaying {
-            pause()
-        } else {
-            play()
-        }
+        if isPlaying { pause() } else { play() }
     }
 
     func play() {
         guard currentTrack != nil else { return }
         configureSession()
-        player.play()
-        updateNowPlaying(rate: 1)
+        player.rate = effectiveRate
+        updateNowPlaying(rate: Double(effectiveRate))
         persist()
+        publishWidgetSnapshot()
     }
 
     func pause() {
         player.pause()
         updateNowPlaying(rate: 0)
+        persistBookProgress()
         persist()
+        publishWidgetSnapshot()
+    }
+
+    func clear() {
+        cancelSleepTimer()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        queue = []
+        currentIndex = nil
+        currentTime = 0
+        duration = 0
+        isScrubbing = false
+        isPlaying = false
+        listeningMode = .music
+        playbackRate = 1.0
+        updateNowPlaying(rate: 0)
+        UserDefaults.standard.removeObject(forKey: Self.resumeKey)
+        publishWidgetSnapshot()
     }
 
     func next() {
+        if listeningMode == .audiobook {
+            skipForward()
+            return
+        }
         guard !queue.isEmpty, let index = currentIndex else { return }
         load(index: (index + 1) % queue.count, autoplay: true, time: 0)
     }
 
     func previous() {
+        if listeningMode == .audiobook {
+            if currentTime > 3 {
+                skipBackward()
+            } else if let index = currentIndex, index > 0 {
+                load(index: index - 1, autoplay: true, time: 0)
+            } else {
+                skipBackward()
+            }
+            return
+        }
         if currentTime > 3 {
             seek(to: 0)
             return
@@ -137,6 +254,14 @@ final class PlayerController: ObservableObject {
         }
     }
 
+    func skipForward() {
+        seek(to: currentTime + skipForwardSeconds)
+    }
+
+    func skipBackward() {
+        seek(to: currentTime - skipBackwardSeconds)
+    }
+
     func seek(to time: TimeInterval) {
         let upper = duration > 0 ? duration : time
         let clamped = min(max(0, time), upper)
@@ -148,13 +273,15 @@ final class PlayerController: ObservableObject {
                 guard let self else { return }
                 self.currentTime = clamped
                 self.isScrubbing = false
-                self.updateNowPlaying(rate: self.isPlaying ? 1 : 0)
+                self.updateNowPlaying(rate: self.isPlaying ? Double(self.effectiveRate) : 0)
                 self.persist()
+                self.persistBookProgress()
             }
         }
     }
 
     func toggleShuffle() {
+        guard listeningMode == .music else { return }
         shuffle.toggle()
         guard let track = currentTrack else {
             persist()
@@ -171,12 +298,95 @@ final class PlayerController: ObservableObject {
     }
 
     func cycleRepeat() {
+        guard listeningMode == .music else { return }
         repeatMode = repeatMode.next
         persist()
-        updateNowPlaying(rate: isPlaying ? 1 : 0)
+        updateNowPlaying(rate: isPlaying ? Double(effectiveRate) : 0)
+    }
+
+    func setListeningMode(_ mode: ListeningMode) {
+        listeningMode = mode
+        if mode == .audiobook {
+            shuffle = false
+            repeatMode = .off
+            if eqPreset == .off {
+                eqPreset = .spokenWord
+            }
+            if playbackRate == 1.0 {
+                playbackRate = 1.0
+            }
+        } else {
+            playbackRate = 1.0
+            player.rate = isPlaying ? 1.0 : 0
+        }
+        refreshRemoteCommands()
+        if isPlaying {
+            player.rate = effectiveRate
+        }
+        persist()
+        updateNowPlaying(rate: isPlaying ? Double(effectiveRate) : 0)
+    }
+
+    func setPlaybackRate(_ rate: Float) {
+        playbackRate = min(max(rate, 0.5), 2.5)
+        if isPlaying {
+            player.rate = effectiveRate
+        }
+        persistBookProgress()
+        persist()
+        updateNowPlaying(rate: isPlaying ? Double(effectiveRate) : 0)
+    }
+
+    func startSleepTimer(_ option: SleepTimerOption) {
+        cancelSleepTimer(resetVolume: false)
+        switch option {
+        case .minutes(let minutes):
+            let ends = Date().addingTimeInterval(TimeInterval(minutes * 60))
+            sleepEndsAt = ends
+            sleepRemaining = ends.timeIntervalSinceNow
+            sleepTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    await MainActor.run {
+                        guard let self, let ends = self.sleepEndsAt else { return }
+                        let left = ends.timeIntervalSinceNow
+                        self.sleepRemaining = max(0, left)
+                        if left <= 15, left > 0 {
+                            self.beginFadeIfNeeded(over: left)
+                        }
+                        if left <= 0 {
+                            self.fireSleepTimer()
+                        }
+                    }
+                }
+            }
+        case .endOfTrack:
+            sleepEndsAt = Date.distantFuture
+            sleepRemaining = nil
+            // Handled in handleEnded / periodic observer via flag.
+            AppGroup.defaults.set(true, forKey: "Sleep.endOfTrack")
+        }
+    }
+
+    func cancelSleepTimer(resetVolume: Bool = true) {
+        sleepTask?.cancel()
+        sleepTask = nil
+        fadeTask?.cancel()
+        fadeTask = nil
+        sleepEndsAt = nil
+        sleepRemaining = nil
+        AppGroup.defaults.set(false, forKey: "Sleep.endOfTrack")
+        if resetVolume {
+            player.volume = 1
+        }
     }
 
     func artworkImage(for track: Track) -> PlatformImage? {
+        #if os(iOS)
+        if track.isMediaLibraryItem, let image = mediaLibrary.artworkImage(for: track) {
+            return image
+        }
+        #endif
         guard let url = library.artworkURL(for: track),
               let data = try? Data(contentsOf: url) else {
             return nil
@@ -184,14 +394,46 @@ final class PlayerController: ObservableObject {
         return PlatformImage(data: data)
     }
 
+    private var effectiveRate: Float {
+        listeningMode == .audiobook ? playbackRate : 1.0
+    }
+
+    private var endOfTrackSleepArmed: Bool {
+        AppGroup.defaults.bool(forKey: "Sleep.endOfTrack")
+    }
+
+    private func fireSleepTimer() {
+        fadeTask?.cancel()
+        sleepTask?.cancel()
+        sleepEndsAt = nil
+        sleepRemaining = nil
+        AppGroup.defaults.set(false, forKey: "Sleep.endOfTrack")
+        pause()
+        player.volume = 1
+    }
+
+    private func beginFadeIfNeeded(over seconds: TimeInterval) {
+        guard fadeTask == nil else { return }
+        let steps = max(Int(seconds / 0.25), 1)
+        fadeTask = Task { [weak self] in
+            for step in 0..<steps {
+                if Task.isCancelled { return }
+                let volume = max(0, 1 - Float(step + 1) / Float(steps))
+                await MainActor.run { self?.player.volume = volume }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
+    }
+
     private func load(index: Int, autoplay: Bool, time: TimeInterval) {
         guard queue.indices.contains(index) else { return }
         let track = queue[index]
-        guard let url = library.url(for: track) else {
+        guard let url = resolveURL(for: track) else {
             queue.remove(at: index)
             if queue.isEmpty {
                 currentIndex = nil
                 player.replaceCurrentItem(with: nil)
+                publishWidgetSnapshot()
                 return
             }
             load(index: min(index, queue.count - 1), autoplay: autoplay, time: 0)
@@ -200,20 +442,52 @@ final class PlayerController: ObservableObject {
         currentIndex = index
         duration = track.duration
         currentTime = time
+        player.volume = 1
         let item = AVPlayerItem(url: url)
+        // Best-effort gapless: prefer precise timing when enabled.
+        if gaplessEnabled {
+            item.audioTimePitchAlgorithm = .spectral
+        }
         player.replaceCurrentItem(with: item)
         if time > 0 {
             player.seek(to: CMTime(seconds: time, preferredTimescale: 600))
         }
         if autoplay {
             configureSession()
-            player.play()
+            player.rate = effectiveRate
         } else {
             player.pause()
         }
-        updateNowPlaying(rate: autoplay ? 1 : 0)
+        updateNowPlaying(rate: autoplay ? Double(effectiveRate) : 0)
         persist()
+        publishWidgetSnapshot()
+        #if os(iOS)
+        prefetchNextItem()
+        #endif
     }
+
+    private func resolveURL(for track: Track) -> URL? {
+        #if os(iOS)
+        if track.isMediaLibraryItem {
+            return mediaLibrary.assetURL(for: track)
+        }
+        #endif
+        return library.url(for: track)
+    }
+
+    #if os(iOS)
+    private func prefetchNextItem() {
+        guard gaplessEnabled, listeningMode == .music else { return }
+        guard let index = currentIndex, index + 1 < queue.count else { return }
+        // Warm the asset so the next replace is faster (AVPlayer gapless is best-effort).
+        if let url = resolveURL(for: queue[index + 1]) {
+            let asset = AVURLAsset(url: url)
+            Task.detached {
+                _ = try? await asset.load(.duration)
+            }
+        }
+    }
+    #endif
 
     private func observePlayback() {
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
@@ -225,6 +499,9 @@ final class PlayerController: ObservableObject {
             }
             if let itemDuration = self.player.currentItem?.duration.seconds, itemDuration.isFinite, itemDuration > 0 {
                 self.duration = itemDuration
+            }
+            if self.listeningMode == .audiobook {
+                self.persistBookProgress()
             }
         }
         endObserver = NotificationCenter.default.addObserver(
@@ -239,46 +516,60 @@ final class PlayerController: ObservableObject {
         statusObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
             Task { @MainActor in
                 self?.isPlaying = player.timeControlStatus == .playing
+                self?.publishWidgetSnapshot()
             }
         }
     }
 
     private func handleEnded() {
-        switch repeatMode {
-        case .one:
-            seek(to: 0)
-            play()
-        case .all:
-            next()
-        case .off:
-            guard let index = currentIndex, !queue.isEmpty else { return }
-            if index + 1 < queue.count {
-                load(index: index + 1, autoplay: true, time: 0)
-            } else {
-                // End of the queue: continue from the first track.
-                load(index: 0, autoplay: true, time: 0)
+        if endOfTrackSleepArmed {
+            fireSleepTimer()
+            return
+        }
+        persistBookProgress(final: true)
+        switch listeningMode {
+        case .audiobook:
+            guard let index = currentIndex, index + 1 < queue.count else {
+                pause()
+                return
+            }
+            load(index: index + 1, autoplay: true, time: 0)
+        case .music:
+            switch repeatMode {
+            case .one:
+                seek(to: 0)
+                play()
+            case .all:
+                nextMusicTrack()
+            case .off:
+                guard let index = currentIndex, !queue.isEmpty else { return }
+                if index + 1 < queue.count {
+                    load(index: index + 1, autoplay: true, time: 0)
+                } else {
+                    load(index: 0, autoplay: true, time: 0)
+                }
             }
         }
+    }
+
+    private func nextMusicTrack() {
+        guard !queue.isEmpty, let index = currentIndex else { return }
+        load(index: (index + 1) % queue.count, autoplay: true, time: 0)
     }
 
     private func configureSession() {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default)
+        let mode: AVAudioSession.Mode = listeningMode == .audiobook ? .spokenAudio : .default
+        try? session.setCategory(.playback, mode: mode)
         try? session.setActive(true)
         #endif
     }
 
     #if os(iOS)
     private func configureRemoteCommands() {
+        refreshRemoteCommands()
         let center = MPRemoteCommandCenter.shared()
-        center.playCommand.isEnabled = true
-        center.pauseCommand.isEnabled = true
-        center.togglePlayPauseCommand.isEnabled = true
-        center.nextTrackCommand.isEnabled = true
-        center.previousTrackCommand.isEnabled = true
-        center.changePlaybackPositionCommand.isEnabled = true
-
         center.playCommand.addTarget { [weak self] _ in
             self?.performOnMain { $0.play() }
             return .success
@@ -304,12 +595,45 @@ final class PlayerController: ObservableObject {
             self?.performOnMain { $0.seek(to: event.positionTime) }
             return .success
         }
+        center.skipForwardCommand.addTarget { [weak self] _ in
+            self?.performOnMain { $0.skipForward() }
+            return .success
+        }
+        center.skipBackwardCommand.addTarget { [weak self] _ in
+            self?.performOnMain { $0.skipBackward() }
+            return .success
+        }
+        center.changePlaybackRateCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackRateCommandEvent else { return .commandFailed }
+            self?.performOnMain { $0.setPlaybackRate(event.playbackRate) }
+            return .success
+        }
     }
+
+    private func refreshRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = true
+        center.pauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.isEnabled = true
+        center.changePlaybackPositionCommand.isEnabled = true
+        let audiobook = listeningMode == .audiobook
+        center.nextTrackCommand.isEnabled = !audiobook
+        center.previousTrackCommand.isEnabled = !audiobook
+        center.skipForwardCommand.isEnabled = audiobook
+        center.skipBackwardCommand.isEnabled = audiobook
+        center.skipForwardCommand.preferredIntervals = [NSNumber(value: skipForwardSeconds)]
+        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: skipBackwardSeconds)]
+        center.changePlaybackRateCommand.isEnabled = audiobook
+        center.changePlaybackRateCommand.supportedPlaybackRates = [0.8, 1, 1.25, 1.5, 1.75, 2].map(NSNumber.init(value:))
+    }
+
     private func performOnMain(_ action: @escaping (PlayerController) -> Void) {
         Task { @MainActor in
             action(self)
         }
     }
+    #else
+    private func refreshRemoteCommands() {}
     #endif
 
     private func updateNowPlaying(rate: Double) {
@@ -326,7 +650,8 @@ final class PlayerController: ObservableObject {
             MPMediaItemPropertyAlbumTitle: track.album,
             MPMediaItemPropertyPlaybackDuration: duration > 0 ? duration : track.duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: rate
+            MPNowPlayingInfoPropertyPlaybackRate: rate,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(effectiveRate)
         ]
         if let image = artworkImage(for: track) {
             let size = image.size
@@ -336,28 +661,58 @@ final class PlayerController: ObservableObject {
         #endif
     }
 
+    private func persistBookProgress(final: Bool = false) {
+        guard listeningMode == .audiobook, let track = currentTrack else { return }
+        let position = final ? 0 : currentTime
+        bookProgress.save(track: track, position: position, rate: playbackRate)
+    }
+
     private func persist() {
         let resume = ResumeState(
             trackID: currentTrack?.id,
             time: currentTime,
             queueIDs: queue.map(\.id),
+            queueKeys: queue.map(\.stableKey),
             index: currentIndex ?? 0,
             shuffle: shuffle,
-            repeatMode: repeatMode
+            repeatMode: repeatMode,
+            listeningMode: listeningMode,
+            playbackRate: playbackRate
         )
         if let data = try? JSONEncoder().encode(resume) {
             UserDefaults.standard.set(data, forKey: Self.resumeKey)
         }
     }
 
+    private func publishWidgetSnapshot() {
+        let defaults = AppGroup.defaults
+        guard let track = currentTrack else {
+            defaults.removeObject(forKey: "Widget.title")
+            defaults.removeObject(forKey: "Widget.artist")
+            defaults.set(false, forKey: "Widget.isPlaying")
+            return
+        }
+        defaults.set(track.title, forKey: "Widget.title")
+        defaults.set(track.artist, forKey: "Widget.artist")
+        defaults.set(track.album, forKey: "Widget.album")
+        defaults.set(isPlaying, forKey: "Widget.isPlaying")
+        defaults.set(track.stableKey, forKey: "Widget.stableKey")
+        defaults.set(Date().timeIntervalSince1970, forKey: "Widget.updatedAt")
+    }
+
     private static let resumeKey = "MusicPlayer.Resume"
+    private static let eqKey = "MusicPlayer.EQPreset"
+    private static let gaplessKey = "MusicPlayer.Gapless"
 }
 
 private struct ResumeState: Codable {
     var trackID: UUID?
     var time: TimeInterval
     var queueIDs: [UUID]
+    var queueKeys: [String] = []
     var index: Int
     var shuffle: Bool
     var repeatMode: RepeatMode
+    var listeningMode: ListeningMode? = nil
+    var playbackRate: Float? = nil
 }

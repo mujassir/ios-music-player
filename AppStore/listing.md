@@ -1,4 +1,4 @@
-# App Store listing: Cassette 1.0
+# App Store listing: Cassette 1.1
 
 Source of truth for what is entered in App Store Connect.
 
@@ -15,17 +15,21 @@ Source of truth for what is entered in App Store Connect.
 | Content rights | Does not contain, show, or access third-party content |
 | Age rating | 4+ (no objectionable content) |
 | Price | Free |
-| Support URL | https://github.com/mujassir/ios-music-player/issues |
-| Marketing URL | https://mujassir.com/cassette/ |
-| Privacy Policy URL | https://mujassir.com/cassette/privacy/ |
+| Support URL | https://mujassir.com/cassette/support |
+| Marketing URL | https://mujassir.com/cassette |
+| Privacy Policy URL | https://mujassir.com/cassette/privacy |
 | Copyright | 2026 Mujassir Nasir |
 | App Privacy | Data Not Collected |
 
-## Version 1.0
+## Version 1.1
+
+### What's New
+
+Favorites, easier imports (Share / Add Files), play songs already on your iPhone, sleep timer, audiobook mode with speed controls, CarPlay browse and search, and a Now Playing widget.
 
 ### Promotional text (170 max)
 
-Your music, no internet needed. Pick a folder of songs you own and Cassette plays it anywhere, even on a plane or with no signal.
+Your music, privately. Play your files, songs on this iPhone, Favorites, CarPlay, and audiobooks — still no account and no upload.
 
 ### Keywords (100 max)
 
@@ -60,7 +64,7 @@ Your music never leaves your device. Cassette doesn't collect any data, show ads
 
 ### App Review notes
 
-Cassette plays audio files that are already on the device. It has no account or sign-in. Its only network request is a once-a-day update check to Apple's App Store lookup service (app ID and country code only).
+Cassette plays audio files that are already on the device. It has no account or sign-in and makes no network requests.
 
 To test: open the Files app and put a few audio files (MP3 or M4A) in a folder under On My iPhone or iCloud Drive. Open Cassette, tap Choose Music Folder, and pick that folder. Tap a song to play it; the mini player at the bottom controls playback, and tapping the title opens Now Playing. Audio continues in the background and can be controlled from the Lock Screen.
 
