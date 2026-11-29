@@ -190,6 +190,33 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    func reset() {
+        scanQueue?.cancel()
+        scanQueue = nil
+        isScanning = false
+        statusMessage = "Library reset."
+        for (_, url) in openFolders {
+            url.stopAccessingSecurityScopedResource()
+        }
+        openFolders.removeAll()
+        tracks = []
+        folders = []
+
+        if let file = try? Data(contentsOf: Self.libraryFile), !file.isEmpty {
+            try? FileManager.default.removeItem(at: Self.libraryFile)
+        } else if FileManager.default.fileExists(atPath: Self.libraryFile.path) {
+            try? FileManager.default.removeItem(at: Self.libraryFile)
+        }
+
+        if FileManager.default.fileExists(atPath: Self.artworkDirectory.path) {
+            try? FileManager.default.removeItem(at: Self.artworkDirectory)
+        }
+        if FileManager.default.fileExists(atPath: Self.inboxDirectory.path) {
+            try? FileManager.default.removeItem(at: Self.inboxDirectory)
+        }
+        save()
+    }
+
     func access(_ folder: MusicFolder) -> URL? {
         if let open = openFolders[folder.id] {
             return open

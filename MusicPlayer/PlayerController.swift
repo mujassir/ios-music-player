@@ -191,6 +191,23 @@ final class PlayerController: ObservableObject {
         publishWidgetSnapshot()
     }
 
+    func clear() {
+        cancelSleepTimer()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        queue = []
+        currentIndex = nil
+        currentTime = 0
+        duration = 0
+        isScrubbing = false
+        isPlaying = false
+        listeningMode = .music
+        playbackRate = 1.0
+        updateNowPlaying(rate: 0)
+        UserDefaults.standard.removeObject(forKey: Self.resumeKey)
+        publishWidgetSnapshot()
+    }
+
     func next() {
         if listeningMode == .audiobook {
             skipForward()

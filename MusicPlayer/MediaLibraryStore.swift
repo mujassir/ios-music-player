@@ -60,6 +60,13 @@ final class MediaLibraryStore: ObservableObject {
             : "\(tracks.count) songs from this iPhone."
     }
 
+    func reset() {
+        tracks = []
+        isEnabled = false
+        UserDefaults.standard.set(false, forKey: Self.enabledKey)
+        statusMessage = ""
+    }
+
     func artworkImage(for track: Track) -> UIImage? {
         guard let pid = track.mediaPersistentID else { return nil }
         let predicate = MPMediaPropertyPredicate(value: pid, forProperty: MPMediaItemPropertyPersistentID)
@@ -137,6 +144,8 @@ final class MediaLibraryStore: ObservableObject {
     }
 
     func reload() {}
+
+    func reset() {}
 }
 
 #endif
