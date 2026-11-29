@@ -31,6 +31,7 @@ struct RootView: View {
         app.library.folders.isEmpty
             && app.library.tracks.isEmpty
             && app.mediaLibrary.tracks.isEmpty
+            && !app.mediaLibrary.isEnabled
             && !app.library.isScanning
     }
 
@@ -40,7 +41,12 @@ struct RootView: View {
                 WelcomeView(
                     chooseFolder: chooseFolder,
                     useOnDeviceLibrary: {
-                        Task { await app.mediaLibrary.requestAccessAndLoad() }
+                        Task {
+                            await app.mediaLibrary.requestAccessAndLoad()
+                            if app.mediaLibrary.isEnabled {
+                                selectedSidebarID = SidebarSpecial.onThisPhone.rawValue
+                            }
+                        }
                     }
                 )
             } else {
@@ -450,6 +456,7 @@ private struct SidebarFolder: Identifiable, Hashable {
 }
 
 private struct WelcomeView: View {
+    @EnvironmentObject private var app: AppModel
     var chooseFolder: () -> Void
     var useOnDeviceLibrary: () -> Void
 
@@ -472,6 +479,17 @@ private struct WelcomeView: View {
                 Button("Use Songs on This iPhone", action: useOnDeviceLibrary)
                     .buttonStyle(.bordered)
                     .controlSize(.large)
+                if app.mediaLibrary.isLoading {
+                    ProgressView("Checking music on this iPhone…")
+                        .font(.footnote)
+                }
+                if !app.mediaLibrary.statusMessage.isEmpty {
+                    Text(app.mediaLibrary.statusMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 420)
+                }
                 #endif
             }
             Text("Tip: Share or AirDrop audio into Cassette, or pick files from Downloads.")
@@ -536,11 +554,28 @@ private struct MediaLibraryList: View {
                 ContentUnavailableView(
                     "Songs on this iPhone",
                     systemImage: "iphone",
-                    description: Text("Allow access to play music already on your device.")
+                    description: Text(
+                        app.mediaLibrary.statusMessage.isEmpty
+                            ? "Allow access to play music already on your device."
+                            : app.mediaLibrary.statusMessage
+                    )
                 )
+                #if os(iOS)
+                if app.mediaLibrary.authorization == .denied || app.mediaLibrary.authorization == .restricted {
+                    Button("Open Settings") {
+                        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                        UIApplication.shared.open(url)
+                    }
+                } else {
+                    Button("Allow Media Library Access") {
+                        Task { await app.mediaLibrary.requestAccessAndLoad() }
+                    }
+                }
+                #else
                 Button("Allow Media Library Access") {
                     Task { await app.mediaLibrary.requestAccessAndLoad() }
                 }
+                #endif
             } else if songs.isEmpty {
                 ContentUnavailableView(
                     "No playable songs",

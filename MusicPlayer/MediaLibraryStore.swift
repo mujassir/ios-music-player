@@ -9,6 +9,7 @@ final class MediaLibraryStore: ObservableObject {
     @Published private(set) var tracks: [Track] = []
     @Published private(set) var authorization: MPMediaLibraryAuthorizationStatus = MPMediaLibrary.authorizationStatus()
     @Published private(set) var statusMessage = ""
+    @Published private(set) var isLoading = false
     @Published var isEnabled = false
 
     private static let enabledKey = "MusicPlayer.MediaLibrary.enabled"
@@ -24,6 +25,8 @@ final class MediaLibraryStore: ObservableObject {
     var isAuthorized: Bool { authorization == .authorized }
 
     func requestAccessAndLoad() async {
+        isLoading = true
+        defer { isLoading = false }
         let status = await MPMediaLibrary.requestAuthorization()
         authorization = status
         guard status == .authorized else {
@@ -136,6 +139,7 @@ final class MediaLibraryStore: ObservableObject {
 final class MediaLibraryStore: ObservableObject {
     @Published private(set) var tracks: [Track] = []
     @Published private(set) var statusMessage = ""
+    @Published private(set) var isLoading = false
     @Published var isEnabled = false
     var isAuthorized: Bool { false }
 
