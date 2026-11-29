@@ -9,7 +9,7 @@ options:
 settings:
   SWIFT_VERSION: "5.0"
   MARKETING_VERSION: "1.1.1"
-  CURRENT_PROJECT_VERSION: "1"
+  CURRENT_PROJECT_VERSION: "2"
   SWIFT_STRICT_CONCURRENCY: minimal
   CODE_SIGN_STYLE: Automatic
   DEVELOPMENT_TEAM: KMW97A6XG2
@@ -43,8 +43,11 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
         LSSupportsOpeningDocumentsInPlace: true
+        NSSiriUsageDescription: Siri can find and play songs, folders, albums and artists from your Cassette library.
         INIntentsSupported:
           - INPlayMediaIntent
+        INSupportedMediaCategories:
+          - INMediaCategoryMusic
         NSAppleMusicUsageDescription: Cassette can play songs already on this iPhone when you allow access. Music stays on your device.
         UIBackgroundModes:
           - audio
@@ -72,6 +75,7 @@ targets:
     entitlements:
       path: Config/iOS.entitlements
       properties:
+        com.apple.developer.siri: true
         com.apple.security.application-groups:
           - group.com.mujassir.Cassette
     scheme:
