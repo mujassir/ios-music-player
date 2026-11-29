@@ -178,4 +178,45 @@ enum MusicSearch {
         return value
     }
 }
+
+/// A folder of songs as Siri and Shortcuts see it: one per directory that holds tracks.
+struct PlayableFolder {
+    var id: String
+    var name: String
+    var tracks: [Track]
+
+    @MainActor
+    static func all(in library: LibraryStore) -> [PlayableFolder] {
+        struct Key: Hashable { let folderID: UUID; let path: String }
+        let grouped = Dictionary(grouping: library.tracks) {
+            Key(folderID: $0.folderID, path: ($0.relativePath as NSString).deletingLastPathComponent)
+        }
+        let libraryNames = Dictionary(uniqueKeysWithValues: library.folders.map { ($0.id, $0.name) })
+
+        var folders = grouped.map { key, tracks -> (Key, PlayableFolder) in
+            let name = key.path.isEmpty
+                ? (libraryNames[key.folderID] ?? "Music")
+                : (key.path as NSString).lastPathComponent
+            return (key, PlayableFolder(id: "\(key.folderID.uuidString)/\(key.path)", name: name, tracks: tracks))
+        }
+
+        // Disambiguate folders that share a name by adding their parent ("Parent / Name").
+        let nameCounts = Dictionary(grouping: folders, by: { $0.1.name }).mapValues(\.count)
+        for index in folders.indices where nameCounts[folders[index].1.name, default: 0] > 1 {
+            let key = folders[index].0
+            guard !key.path.isEmpty else { continue }
+            let parent = (key.path as NSString).deletingLastPathComponent
+            let parentName = parent.isEmpty
+                ? (libraryNames[key.folderID] ?? "")
+                : (parent as NSString).lastPathComponent
+            if !parentName.isEmpty {
+                folders[index].1.name = "\(parentName) / \(folders[index].1.name)"
+            }
+        }
+
+        return folders.map(\.1).sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+}
 #endif
