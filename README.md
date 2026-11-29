@@ -6,7 +6,7 @@ Cassette is an offline player for audio files already on your iPhone, iPad, or M
 | --- | --- |
 | Platforms | iOS 17 and later (iPhone and iPad), macOS 15 and later |
 | Language | Swift 5, SwiftUI |
-| Version | 1.0.0 |
+| Version | 1.1.0 |
 | Bundle ID | `com.mujassir.Cassette` |
 | License | [Apache License 2.0](LICENSE) |
 

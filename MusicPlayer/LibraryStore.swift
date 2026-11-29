@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import UniformTypeIdentifiers
 
 #if os(macOS)
 import AppKit
@@ -145,6 +146,22 @@ final class LibraryStore: ObservableObject {
             }
         }
     }
+
+    func pickAudioFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.audio, .mp3, .mpeg4Audio, .aiff, .wav]
+        panel.prompt = "Import"
+        panel.message = "Choose audio files to import into Cassette"
+        panel.begin { [weak self] response in
+            guard response == .OK else { return }
+            Task { @MainActor in
+                self?.importAudioFiles(panel.urls)
+            }
+        }
+    }
     #endif
 
     func remove(_ folder: MusicFolder) {
@@ -220,17 +237,27 @@ final class LibraryStore: ObservableObject {
             LibraryStore.audioFiles(in: root)
         }.value
 
+        let previous = tracks.filter { $0.folderID == folder.id }
+        let previousByPath = Dictionary(uniqueKeysWithValues: previous.map { ($0.relativePath, $0) })
+
         var scanned: [Track] = []
         scanned.reserveCapacity(files.count)
         for (index, file) in files.enumerated() {
             if Task.isCancelled { break }
             statusMessage = "Scanning \(index + 1) of \(files.count) in \(folder.name)"
-            if let track = await Self.readTrack(file: file, folder: folder, root: root) {
+            let relative = Self.relativePath(of: file, under: root)
+            let existing = previousByPath[relative]
+            if let track = await Self.readTrack(
+                file: file,
+                folder: folder,
+                root: root,
+                existingID: existing?.id,
+                existingArtwork: existing?.artworkFilename
+            ) {
                 scanned.append(track)
             }
         }
 
-        let previous = tracks.filter { $0.folderID == folder.id }
         let keptArtwork = Set(scanned.compactMap(\.artworkFilename))
         for track in previous where !keptArtwork.contains(track.artworkFilename ?? "") {
             if let artwork = artworkURL(for: track) {
@@ -250,13 +277,25 @@ final class LibraryStore: ObservableObject {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: Self.libraryFile) else { return }
-        guard let snapshot = try? decoder.decode(LibrarySnapshot.self, from: data) else { return }
+        let data: Data?
+        if let primary = try? Data(contentsOf: Self.libraryFile) {
+            data = primary
+        } else if let legacy = try? Data(contentsOf: Self.legacyLibraryFile) {
+            data = legacy
+        } else {
+            data = nil
+        }
+        guard let data,
+              let snapshot = try? decoder.decode(LibrarySnapshot.self, from: data) else { return }
         folders = snapshot.folders
         tracks = snapshot.tracks.map { track in
             var track = track
             track.title = Self.songTitle(track.title)
             return track
+        }
+        // Migrate legacy on-disk library into the app-group location when needed.
+        if !FileManager.default.fileExists(atPath: Self.libraryFile.path) {
+            save()
         }
     }
 
@@ -302,7 +341,13 @@ final class LibraryStore: ObservableObject {
         return files.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
-    nonisolated private static func readTrack(file: URL, folder: MusicFolder, root: URL) async -> Track? {
+    nonisolated private static func readTrack(
+        file: URL,
+        folder: MusicFolder,
+        root: URL,
+        existingID: UUID? = nil,
+        existingArtwork: String? = nil
+    ) async -> Track? {
         let asset = AVURLAsset(url: file)
         let duration = (try? await asset.load(.duration)).map(\.seconds) ?? 0
         let metadata = (try? await asset.load(.commonMetadata)) ?? []
@@ -335,8 +380,8 @@ final class LibraryStore: ObservableObject {
             if trackNumber > 0 { break }
         }
 
-        let id = UUID()
-        var artworkFilename: String?
+        let id = existingID ?? UUID()
+        var artworkFilename: String? = existingArtwork
         if let artwork, !artwork.isEmpty, let stored = storeArtwork(artwork, id: id) {
             artworkFilename = stored
         }
@@ -447,9 +492,23 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    nonisolated private static var supportDirectory: URL {
+    nonisolated private static var legacySupportDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("MusicPlayer", isDirectory: true)
+    }
+
+    nonisolated private static var legacyLibraryFile: URL {
+        legacySupportDirectory.appendingPathComponent("library.json")
+    }
+
+    nonisolated private static var supportDirectory: URL {
+        // Prefer app-group shared support when the entitlement is active; fall back to app container.
+        if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppGroup.identifier) {
+            let dir = container.appendingPathComponent("MusicPlayer", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir
+        }
+        return legacySupportDirectory
     }
 
     nonisolated private static var libraryFile: URL {
@@ -458,6 +517,84 @@ final class LibraryStore: ObservableObject {
 
     nonisolated fileprivate static var artworkDirectory: URL {
         supportDirectory.appendingPathComponent("Artwork", isDirectory: true)
+    }
+
+    /// Inbox folder for files imported via Share / Open In / Add Files.
+    nonisolated static var inboxDirectory: URL {
+        let dir = supportDirectory.appendingPathComponent("Inbox", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func track(stableKey: String) -> Track? {
+        tracks.first { $0.stableKey == stableKey }
+    }
+
+    /// Copies audio files into the Inbox folder and indexes them.
+    func importAudioFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let inbox = Self.inboxDirectory
+        var importedAny = false
+        for url in urls {
+            let started = url.startAccessingSecurityScopedResource()
+            defer {
+                if started { url.stopAccessingSecurityScopedResource() }
+            }
+            let ext = url.pathExtension.lowercased()
+            guard AudioFile.extensions.contains(ext) else { continue }
+            let destination = uniqueInboxURL(for: url.lastPathComponent, in: inbox)
+            do {
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    try FileManager.default.removeItem(at: destination)
+                }
+                try FileManager.default.copyItem(at: url, to: destination)
+                importedAny = true
+            } catch {
+                statusMessage = "Couldn’t import \(url.lastPathComponent)."
+            }
+        }
+        guard importedAny else {
+            statusMessage = "No supported audio files to import."
+            return
+        }
+        ensureInboxFolderListed()
+        if let inboxFolder = folders.first(where: { $0.name == Self.inboxFolderName }) {
+            enqueueScan(inboxFolder)
+        }
+    }
+
+    private static let inboxFolderName = "Inbox"
+
+    private func ensureInboxFolderListed() {
+        let inbox = Self.inboxDirectory
+        if folders.contains(where: { access($0)?.standardizedFileURL.path == inbox.standardizedFileURL.path }) {
+            return
+        }
+        do {
+            let bookmark = try inbox.bookmarkData(
+                options: Self.bookmarkCreationOptions,
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+            let folder = MusicFolder(id: UUID(), name: Self.inboxFolderName, bookmarkData: bookmark)
+            folders.append(folder)
+            save()
+        } catch {
+            statusMessage = "Couldn’t register the Inbox folder."
+        }
+    }
+
+    private func uniqueInboxURL(for filename: String, in directory: URL) -> URL {
+        let base = (filename as NSString).deletingPathExtension
+        let ext = (filename as NSString).pathExtension
+        var candidate = directory.appendingPathComponent(filename)
+        var index = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            let name = ext.isEmpty ? "\(base) \(index)" : "\(base) \(index).\(ext)"
+            candidate = directory.appendingPathComponent(name)
+            index += 1
+        }
+        return candidate
     }
 }
 

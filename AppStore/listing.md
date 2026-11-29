@@ -1,4 +1,4 @@
-# App Store listing: Cassette 1.0
+# App Store listing: Cassette 1.1
 
 Source of truth for what is entered in App Store Connect.
 
@@ -21,11 +21,15 @@ Source of truth for what is entered in App Store Connect.
 | Copyright | 2026 Mujassir Nasir |
 | App Privacy | Data Not Collected |
 
-## Version 1.0
+## Version 1.1
+
+### What's New
+
+Favorites, easier imports (Share / Add Files), play songs already on your iPhone, sleep timer, audiobook mode with speed controls, CarPlay browse and search, and a Now Playing widget.
 
 ### Promotional text (170 max)
 
-Your music, no internet needed. Pick a folder of songs you own and Cassette plays it anywhere, even on a plane or with no signal.
+Your music, privately. Play your files, songs on this iPhone, Favorites, CarPlay, and audiobooks — still no account and no upload.
 
 ### Keywords (100 max)
 
