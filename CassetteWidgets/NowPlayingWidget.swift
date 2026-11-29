@@ -62,7 +62,7 @@ struct NowPlayingWidget: Widget {
     let kind = "CassetteNowPlaying"
 
     var body: some WidgetConfiguration {
-        StaticConfiguration(provider: NowPlayingWidgetProvider()) { entry in
+        StaticConfiguration(kind: kind, provider: NowPlayingWidgetProvider()) { entry in
             NowPlayingWidgetView(entry: entry)
         }
         .configurationDisplayName("Now Playing")
