@@ -153,6 +153,15 @@ extension CarPlaySceneDelegate: CPSearchTemplateDelegate {
         }
     }
 
+    func searchTemplate(
+        _ searchTemplate: CPSearchTemplate,
+        selectedResult item: CPListItem,
+        completionHandler: @escaping () -> Void
+    ) {
+        // Playback is handled by each CPListItem.handler; acknowledge selection.
+        completionHandler()
+    }
+
     func searchTemplateSearchButtonPressed(_ searchTemplate: CPSearchTemplate) {}
 }
 

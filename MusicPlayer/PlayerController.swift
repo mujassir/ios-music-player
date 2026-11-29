@@ -576,7 +576,7 @@ final class PlayerController: ObservableObject {
         }
         center.changePlaybackRateCommand.addTarget { [weak self] event in
             guard let event = event as? MPChangePlaybackRateCommandEvent else { return .commandFailed }
-            self?.performOnMain { $0.setPlaybackRate(event.rate) }
+            self?.performOnMain { $0.setPlaybackRate(event.playbackRate) }
             return .success
         }
     }
