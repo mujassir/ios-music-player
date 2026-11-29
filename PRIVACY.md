@@ -10,13 +10,13 @@ None. Cassette does not collect, store on any server, share, or sell any persona
 
 - There is no account or sign-in.
 - There are no ads, analytics or tracking tools.
-- The app makes no network requests.
+- The app does not send your music or listening data to Cassette servers.
 
 ## Your music files
 
-Cassette reads the audio files in the folders you choose, so it can show and play them. It keeps a list of those songs, their tags (such as title, artist and album), their artwork, and your playback position only on your own device. Your files are never copied off the device or uploaded anywhere.
+Cassette reads the audio files in the folders you choose (and files you import or share into the app), so it can show and play them. If you allow **Media Library** access, Cassette can also read songs already on your iPhone so it can play them. It keeps a list of those songs, their tags (such as title, artist and album), artwork, favorites, audiobook positions, and your playback position only on your own device. Your files are never copied off the device or uploaded anywhere.
 
-You can remove a folder from the app at any time, and deleting the app removes everything it stored.
+You can remove a folder from the app at any time, revoke Media Library access in Settings, and deleting the app removes everything it stored.
 
 ## Children
 

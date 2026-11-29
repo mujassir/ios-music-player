@@ -21,15 +21,29 @@ struct RootView: View {
     @State private var didOpenRestoredFolder = false
     @State private var showPlayer = false
     @State private var showFolderPicker = false
+    @State private var showFilePicker = false
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
     #if os(iOS)
     @State private var sidebarBeforeSearch: String?
     #endif
 
+    private var libraryIsEmpty: Bool {
+        app.library.folders.isEmpty
+            && app.library.tracks.isEmpty
+            && app.mediaLibrary.tracks.isEmpty
+            && !app.library.isScanning
+    }
+
     var body: some View {
         Group {
-            if app.library.folders.isEmpty && app.library.tracks.isEmpty && !app.library.isScanning {
-                WelcomeView(chooseFolder: chooseFolder)
+            if libraryIsEmpty {
+                WelcomeView(
+                    chooseFolder: chooseFolder,
+                    addFiles: chooseFiles,
+                    useOnDeviceLibrary: {
+                        Task { await app.mediaLibrary.requestAccessAndLoad() }
+                    }
+                )
             } else {
                 libraryShell
             }
@@ -44,6 +58,12 @@ struct RootView: View {
             FolderPickerPresenter(isPresented: $showFolderPicker) { urls in
                 app.library.add(urls: urls)
             }
+            FilePickerPresenter(isPresented: $showFilePicker) { urls in
+                app.library.importAudioFiles(urls)
+            }
+        }
+        .onOpenURL { url in
+            app.library.importAudioFiles([url])
         }
         #endif
     }
@@ -75,7 +95,7 @@ struct RootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .musicPlayerRevealTrack)) { note in
             guard let id = note.object as? UUID,
-                  let track = app.library.tracks.first(where: { $0.id == id }) else { return }
+                  let track = app.allTracks.first(where: { $0.id == id }) else { return }
             showFolder(for: track)
         }
     }
@@ -83,6 +103,22 @@ struct RootView: View {
     private var folderBrowser: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             List(selection: $selectedSidebarID) {
+                Section {
+                    sidebarSpecialRow(
+                        id: SidebarSpecial.favorites.rawValue,
+                        title: "Favorites",
+                        systemImage: "heart.fill",
+                        count: app.favoriteTracks.count
+                    )
+                    #if os(iOS)
+                    sidebarSpecialRow(
+                        id: SidebarSpecial.onThisPhone.rawValue,
+                        title: "On This iPhone",
+                        systemImage: "iphone",
+                        count: app.mediaLibrary.tracks.count
+                    )
+                    #endif
+                }
                 ForEach(sidebarFolders) { item in
                     sidebarFolderRow(item)
                         .tag(item.id as String?)
@@ -91,6 +127,19 @@ struct RootView: View {
                     Button(action: chooseFolder) {
                         Label("Add Folder", systemImage: "folder.badge.plus")
                     }
+                    Button(action: chooseFiles) {
+                        Label("Add Files", systemImage: "doc.badge.plus")
+                    }
+                    #if os(iOS)
+                    Button {
+                        Task { await app.mediaLibrary.requestAccessAndLoad() }
+                    } label: {
+                        Label(
+                            app.mediaLibrary.isEnabled ? "Refresh On This iPhone" : "Use Songs on This iPhone",
+                            systemImage: "music.note.house"
+                        )
+                    }
+                    #endif
                     Button {
                         app.library.rescanAll()
                     } label: {
@@ -102,6 +151,13 @@ struct RootView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+                    #if os(iOS)
+                    if !app.mediaLibrary.statusMessage.isEmpty {
+                        Text(app.mediaLibrary.statusMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    #endif
                 }
             }
             .navigationTitle("Library")
@@ -153,7 +209,11 @@ struct RootView: View {
             #endif
         } detail: {
             NavigationStack {
-                if let item = selectedSidebarFolder {
+                if selectedSidebarID == SidebarSpecial.favorites.rawValue {
+                    FavoritesList(focusTrackID: focusedTrackID)
+                } else if selectedSidebarID == SidebarSpecial.onThisPhone.rawValue {
+                    MediaLibraryList(focusTrackID: focusedTrackID)
+                } else if let item = selectedSidebarFolder {
                     FolderContents(folder: item.libraryFolder, relativePath: item.path, query: "", focusTrackID: focusedTrackID, songsOnly: true) { _ in }
                 } else {
                     ContentUnavailableView("Choose a folder", systemImage: "folder", description: Text("Folders in your library appear on the left."))
@@ -176,8 +236,15 @@ struct RootView: View {
     }
 
     private func showFolder(for track: Track) {
-        let parent = (track.relativePath as NSString).deletingLastPathComponent
         focusedTrackID = track.id
+        if track.isMediaLibraryItem {
+            selectedSidebarID = SidebarSpecial.onThisPhone.rawValue
+            return
+        }
+        if app.favorites.contains(track), selectedSidebarID == SidebarSpecial.favorites.rawValue {
+            return
+        }
+        let parent = (track.relativePath as NSString).deletingLastPathComponent
         selectedSidebarID = SidebarFolder.id(folderID: track.folderID, path: parent)
     }
 
@@ -219,7 +286,7 @@ struct RootView: View {
     }
 
     private var matchingSongs: [Track] {
-        Array(LibrarySearch.ranked(app.library.tracks, query: query) { [$0.title, $0.artist, $0.album] }.prefix(10))
+        Array(LibrarySearch.ranked(app.allTracks, query: query) { [$0.title, $0.artist, $0.album] }.prefix(10))
     }
 
     private var searchResultPanel: some View {
@@ -258,6 +325,17 @@ struct RootView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.12))
         }
+    }
+
+    private func sidebarSpecialRow(id: String, title: String, systemImage: String, count: Int) -> some View {
+        HStack {
+            Label(title, systemImage: systemImage)
+            Spacer(minLength: 8)
+            Text("\(count)")
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 8)
+        .tag(id as String?)
     }
 
     private func sidebarFolderRow(_ item: SidebarFolder) -> some View {
@@ -340,6 +418,19 @@ struct RootView: View {
         showFolderPicker = true
         #endif
     }
+
+    private func chooseFiles() {
+        #if os(macOS)
+        app.library.pickAudioFiles()
+        #else
+        showFilePicker = true
+        #endif
+    }
+}
+
+private enum SidebarSpecial: String {
+    case favorites = "__favorites__"
+    case onThisPhone = "__on_this_phone__"
 }
 
 private struct SidebarFolder: Identifiable, Hashable {
@@ -356,21 +447,38 @@ private struct SidebarFolder: Identifiable, Hashable {
 
 private struct WelcomeView: View {
     var chooseFolder: () -> Void
+    var addFiles: () -> Void
+    var useOnDeviceLibrary: () -> Void
 
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 20) {
             Image(systemName: "music.note.list")
                 .font(.system(size: 56))
                 .foregroundStyle(.secondary)
-            Text("Play music from a folder")
+            Text("Your music, privately")
                 .font(.title2.bold())
-            Text("Choose a folder on this \(deviceName). Cassette indexes the audio files there and plays them on iPhone and Mac.")
+            Text("Cassette plays files you own and songs already on this \(deviceName). Nothing is uploaded.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: 420)
-            Button("Choose Music Folder", action: chooseFolder)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+            VStack(spacing: 12) {
+                Button("Choose Music Folder", action: chooseFolder)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                Button("Add Audio Files", action: addFiles)
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                #if os(iOS)
+                Button("Use Songs on This iPhone", action: useOnDeviceLibrary)
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                #endif
+            }
+            Text("Tip: Share or AirDrop audio into Cassette, or pick files from Downloads.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
             Text("MP3, M4A, AAC, ALAC, FLAC, WAV, AIFF")
                 .font(.footnote)
                 .foregroundStyle(.tertiary)
@@ -385,6 +493,83 @@ private struct WelcomeView: View {
         #else
         "iPhone"
         #endif
+    }
+}
+
+private struct FavoritesList: View {
+    @EnvironmentObject private var app: AppModel
+    var focusTrackID: UUID?
+
+    var body: some View {
+        let songs = app.favoriteTracks
+        List {
+            if songs.isEmpty {
+                ContentUnavailableView(
+                    "No favorites yet",
+                    systemImage: "heart",
+                    description: Text("Tap the heart on a song or in Now Playing.")
+                )
+            } else {
+                ForEach(songs) { track in
+                    TrackRow(track: track, tracks: songs) {
+                        app.playFavorites(startingAt: track)
+                    }
+                    .id(track.id)
+                }
+            }
+        }
+        .navigationTitle("Favorites")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+}
+
+private struct MediaLibraryList: View {
+    @EnvironmentObject private var app: AppModel
+    var focusTrackID: UUID?
+
+    var body: some View {
+        let songs = app.mediaLibrary.tracks
+        List {
+            if !app.mediaLibrary.isEnabled && songs.isEmpty {
+                ContentUnavailableView(
+                    "Songs on this iPhone",
+                    systemImage: "iphone",
+                    description: Text("Allow access to play music already on your device.")
+                )
+                Button("Allow Media Library Access") {
+                    Task { await app.mediaLibrary.requestAccessAndLoad() }
+                }
+            } else if songs.isEmpty {
+                ContentUnavailableView(
+                    "No playable songs",
+                    systemImage: "music.note",
+                    description: Text(app.mediaLibrary.statusMessage.isEmpty
+                        ? "Download songs to this iPhone, then refresh."
+                        : app.mediaLibrary.statusMessage)
+                )
+            } else {
+                ForEach(songs) { track in
+                    TrackRow(track: track, tracks: songs)
+                        .id(track.id)
+                }
+            }
+        }
+        .navigationTitle("On This iPhone")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    Task { await app.mediaLibrary.requestAccessAndLoad() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .accessibilityLabel("Refresh")
+            }
+        }
     }
 }
 
@@ -548,28 +733,40 @@ private struct TrackRow: View {
     var onPlay: (() -> Void)? = nil
 
     var body: some View {
-        Button {
-            if let onPlay {
-                onPlay()
-            } else {
-                app.player.play(tracks: tracks, startingAt: track)
+        HStack(spacing: 8) {
+            Button {
+                if let onPlay {
+                    onPlay()
+                } else {
+                    app.player.play(tracks: tracks, startingAt: track)
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    ArtworkView(track: track, side: 44)
+                    ContinuingTitle(
+                        title: track.title,
+                        primary: isCurrent ? Color.accentColor : Color.primary
+                    )
+                    Spacer(minLength: 8)
+                    Text(formatTime(track.duration))
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-        } label: {
-            HStack(spacing: 12) {
-                ArtworkView(track: track, side: 44)
-                ContinuingTitle(
-                    title: track.title,
-                    primary: isCurrent ? Color.accentColor : Color.primary
-                )
-                Spacer(minLength: 8)
-                Text(formatTime(track.duration))
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
+            .buttonStyle(.plain)
+
+            Button {
+                app.toggleFavorite(track)
+            } label: {
+                Image(systemName: app.favorites.contains(track) ? "heart.fill" : "heart")
+                    .foregroundStyle(app.favorites.contains(track) ? Color.red : Color.secondary)
+                    .frame(width: 36, height: 44)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityLabel(app.favorites.contains(track) ? "Remove from Favorites" : "Add to Favorites")
         }
-        .buttonStyle(.plain)
     }
 
     private var isCurrent: Bool {
@@ -899,65 +1096,163 @@ struct NowPlayingView: View {
     @EnvironmentObject private var app: AppModel
     @Environment(\.dismiss) private var dismiss
 
+    private let audiobookRates: [Float] = [0.8, 1, 1.25, 1.5, 1.75, 2]
+
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
-                if let track = app.player.currentTrack {
-                    ArtworkView(track: track, side: 280)
-                        .shadow(radius: 16, y: 8)
-                    VStack(spacing: 4) {
-                        Text(track.title)
-                            .font(.title2.bold())
-                            .multilineTextAlignment(.center)
-                        Text(track.artist)
-                            .font(.title3)
+            ScrollView {
+                VStack(spacing: 20) {
+                    if let track = app.player.currentTrack {
+                        ArtworkView(track: track, side: 280)
+                            .shadow(radius: 16, y: 8)
+                        VStack(spacing: 4) {
+                            Text(track.title)
+                                .font(.title2.bold())
+                                .multilineTextAlignment(.center)
+                            Text(track.artist)
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                            Text(track.album)
+                                .font(.subheadline)
+                                .foregroundStyle(.tertiary)
+                        }
+                        VStack(spacing: 6) {
+                            SeekBar()
+                            HStack {
+                                Text(formatTime(app.player.currentTime))
+                                Spacer()
+                                Text(formatTime(app.player.duration))
+                            }
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
-                        Text(track.album)
-                            .font(.subheadline)
-                            .foregroundStyle(.tertiary)
+                        }
+                        HStack(spacing: 28) {
+                            if app.player.listeningMode == .music {
+                                control("shuffle", active: app.player.shuffle, label: "Shuffle") {
+                                    app.player.toggleShuffle()
+                                }
+                            } else {
+                                control("gobackward.15", label: "Skip back 15 seconds") {
+                                    app.player.skipBackward()
+                                }
+                            }
+                            control("backward.fill", label: app.player.listeningMode == .audiobook ? "Previous chapter" : "Previous") {
+                                app.player.previous()
+                            }
+                            Button {
+                                app.player.toggle()
+                            } label: {
+                                Image(systemName: app.player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                                    .font(.system(size: 64))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(app.player.isPlaying ? "Pause" : "Play")
+                            control("forward.fill", label: app.player.listeningMode == .audiobook ? "Next chapter" : "Next") {
+                                app.player.next()
+                            }
+                            if app.player.listeningMode == .music {
+                                control(app.player.repeatMode.symbol, active: app.player.repeatMode != .off, label: app.player.repeatMode.label) {
+                                    app.player.cycleRepeat()
+                                }
+                            } else {
+                                control("goforward.30", label: "Skip forward 30 seconds") {
+                                    app.player.skipForward()
+                                }
+                            }
+                        }
+                        HStack(spacing: 20) {
+                            Button {
+                                app.toggleFavorite(track)
+                            } label: {
+                                Image(systemName: app.favorites.contains(track) ? "heart.fill" : "heart")
+                                    .font(.title2)
+                                    .foregroundStyle(app.favorites.contains(track) ? Color.red : Color.primary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Favorite")
+
+                            Menu {
+                                Button("Music") { app.player.setListeningMode(.music) }
+                                Button("Audiobook") { app.player.setListeningMode(.audiobook) }
+                            } label: {
+                                Label(app.player.listeningMode.label, systemImage: app.player.listeningMode == .audiobook ? "headphones" : "music.note")
+                            }
+
+                            Menu {
+                                ForEach([5, 15, 30, 45, 60], id: \.self) { minutes in
+                                    Button("\(minutes) minutes") {
+                                        app.player.startSleepTimer(.minutes(minutes))
+                                    }
+                                }
+                                Button("End of track") {
+                                    app.player.startSleepTimer(.endOfTrack)
+                                }
+                                if app.player.sleepTimerActive {
+                                    Button("Cancel timer", role: .destructive) {
+                                        app.player.cancelSleepTimer()
+                                    }
+                                }
+                            } label: {
+                                if let remaining = app.player.sleepRemaining, app.player.sleepTimerActive {
+                                    Label(formatTime(remaining), systemImage: "moon.zzz")
+                                } else {
+                                    Label("Sleep", systemImage: "moon.zzz")
+                                }
+                            }
+
+                            Menu {
+                                ForEach(EQPreset.allCases) { preset in
+                                    Button {
+                                        app.player.eqPreset = preset
+                                    } label: {
+                                        if app.player.eqPreset == preset {
+                                            Label(preset.title, systemImage: "checkmark")
+                                        } else {
+                                            Text(preset.title)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Label("EQ", systemImage: "slider.horizontal.3")
+                            }
+                        }
+                        .padding(.top, 4)
+
+                        if app.player.listeningMode == .audiobook {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Speed")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                HStack {
+                                    ForEach(audiobookRates, id: \.self) { rate in
+                                        Button {
+                                            app.player.setPlaybackRate(rate)
+                                        } label: {
+                                            Text(rateLabel(rate))
+                                                .font(.subheadline.weight(app.player.playbackRate == rate ? .bold : .regular))
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 6)
+                                                .background(
+                                                    Capsule()
+                                                        .fill(app.player.playbackRate == rate ? Color.accentColor.opacity(0.2) : Color.clear)
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else {
+                        ContentUnavailableView("Nothing playing", systemImage: "music.note")
                     }
-                    Spacer(minLength: 16)
-                    VStack(spacing: 6) {
-                        SeekBar()
-                        HStack {
-                            Text(formatTime(app.player.currentTime))
-                            Spacer()
-                            Text(formatTime(app.player.duration))
-                        }
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    }
-                    HStack(spacing: 28) {
-                        control("shuffle", active: app.player.shuffle, label: "Shuffle") {
-                            app.player.toggleShuffle()
-                        }
-                        control("backward.fill", label: "Previous") {
-                            app.player.previous()
-                        }
-                        Button {
-                            app.player.toggle()
-                        } label: {
-                            Image(systemName: app.player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                .font(.system(size: 64))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(app.player.isPlaying ? "Pause" : "Play")
-                        control("forward.fill", label: "Next") {
-                            app.player.next()
-                        }
-                        control(app.player.repeatMode.symbol, active: app.player.repeatMode != .off, label: app.player.repeatMode.label) {
-                            app.player.cycleRepeat()
-                        }
-                    }
-                } else {
-                    ContentUnavailableView("Nothing playing", systemImage: "music.note")
                 }
+                .padding(.horizontal, 24)
+                .padding(.top, 12)
+                .padding(.bottom, 24)
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity, alignment: .top)
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 12)
-            .padding(.bottom, 8)
-            .frame(maxWidth: 560)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .navigationTitle("Now Playing")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -969,8 +1264,14 @@ struct NowPlayingView: View {
             }
         }
         #if os(macOS)
-        .frame(minWidth: 460, minHeight: 680)
+        .frame(minWidth: 460, minHeight: 720)
         #endif
+    }
+
+    private func rateLabel(_ rate: Float) -> String {
+        if rate == 1 { return "1×" }
+        if rate == floor(rate) { return String(format: "%.0f×", rate) }
+        return String(format: "%.2g×", rate)
     }
 
     private func control(_ symbol: String, active: Bool = false, label: String, action: @escaping () -> Void) -> some View {
@@ -1101,6 +1402,52 @@ private struct FolderPickerPresenter: UIViewControllerRepresentable {
         var parent: FolderPickerPresenter
 
         init(parent: FolderPickerPresenter) {
+            self.parent = parent
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            parent.isPresented = false
+            parent.onPick(urls)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            parent.isPresented = false
+        }
+    }
+}
+
+private struct FilePickerPresenter: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+    var onPick: ([URL]) -> Void
+
+    private static var audioTypes: [UTType] {
+        var types: [UTType] = [.audio, .mp3, .mpeg4Audio, .aiff, .wav]
+        if let flac = UTType(filenameExtension: "flac") { types.append(flac) }
+        if let aac = UTType(filenameExtension: "aac") { types.append(aac) }
+        return types
+    }
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        UIViewController()
+    }
+
+    func updateUIViewController(_ controller: UIViewController, context: Context) {
+        guard isPresented, controller.presentedViewController == nil else { return }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: Self.audioTypes, asCopy: false)
+        picker.allowsMultipleSelection = true
+        picker.delegate = context.coordinator
+        context.coordinator.parent = self
+        controller.present(picker, animated: true)
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        var parent: FilePickerPresenter
+
+        init(parent: FilePickerPresenter) {
             self.parent = parent
         }
 

@@ -21,6 +21,15 @@
 		E770B076D008AFE5B1E70464 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF5AAFA835048E2FA7063A70 /* Models.swift */; };
 		EA77F8611DADCD3526973899 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1F2F62DAF5F3A0F4A69D3C40 /* Assets.xcassets */; };
 		EF203586411315D283B2B0D5 /* PlayerController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4095E58DAA6930F5C260BB4F /* PlayerController.swift */; };
+		EA11A05FCE122591678C6C62 /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B5598194412D45CBC4846F8 /* AppGroup.swift */; };
+		4A04B14709D63CA7FA2F2E28 /* FavoritesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7195779942F6E57ECA86DB40 /* FavoritesStore.swift */; };
+		DA353BB44A182B6387EEB810 /* BookProgressStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 247504A3FE7061E997354334 /* BookProgressStore.swift */; };
+		5BB6DE2346D9080F255DA4F7 /* MediaLibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 924E7CBE5ECFA61A5CDD9702 /* MediaLibraryStore.swift */; };
+		7435427C083FEB5C396DC0AF /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC849BD694FFA49F0FEECC11 /* CarPlaySceneDelegate.swift */; };
+		77D6AC89F28E3083810AF477 /* AppGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B5598194412D45CBC4846F8 /* AppGroup.swift */; };
+		37CECA5BDD234E8166E34E29 /* FavoritesStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7195779942F6E57ECA86DB40 /* FavoritesStore.swift */; };
+		7A8EF06E268AD37EF1921908 /* BookProgressStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 247504A3FE7061E997354334 /* BookProgressStore.swift */; };
+		602CB2741E81E806B4DD1AFD /* MediaLibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 924E7CBE5ECFA61A5CDD9702 /* MediaLibraryStore.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -33,6 +42,11 @@
 		C843FB55859E2BFFDA1AAABA /* MusicPlayerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicPlayerApp.swift; sourceTree = "<group>"; };
 		EF5AAFA835048E2FA7063A70 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		F0A3CBE854BDB0945BAFCB10 /* CassetteMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CassetteMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5B5598194412D45CBC4846F8 /* AppGroup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppGroup.swift; sourceTree = "<group>"; };
+		7195779942F6E57ECA86DB40 /* FavoritesStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoritesStore.swift; sourceTree = "<group>"; };
+		247504A3FE7061E997354334 /* BookProgressStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookProgressStore.swift; sourceTree = "<group>"; };
+		924E7CBE5ECFA61A5CDD9702 /* MediaLibraryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibraryStore.swift; sourceTree = "<group>"; };
+		EC849BD694FFA49F0FEECC11 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -40,6 +54,11 @@
 			isa = PBXGroup;
 			children = (
 				9F152BF1446806D5C1FD3706 /* AppModel.swift */,
+				5B5598194412D45CBC4846F8 /* AppGroup.swift */,
+				7195779942F6E57ECA86DB40 /* FavoritesStore.swift */,
+				247504A3FE7061E997354334 /* BookProgressStore.swift */,
+				924E7CBE5ECFA61A5CDD9702 /* MediaLibraryStore.swift */,
+				EC849BD694FFA49F0FEECC11 /* CarPlaySceneDelegate.swift */,
 				1F2F62DAF5F3A0F4A69D3C40 /* Assets.xcassets */,
 				B0D6EAB4068BED29851D67B2 /* LibraryStore.swift */,
 				EF5AAFA835048E2FA7063A70 /* Models.swift */,
@@ -170,6 +189,11 @@
 			buildActionMask = 2147483647;
 			files = (
 				E51F2F271A46AD7C5567F54F /* AppModel.swift in Sources */,
+				EA11A05FCE122591678C6C62 /* AppGroup.swift in Sources */,
+				4A04B14709D63CA7FA2F2E28 /* FavoritesStore.swift in Sources */,
+				DA353BB44A182B6387EEB810 /* BookProgressStore.swift in Sources */,
+				5BB6DE2346D9080F255DA4F7 /* MediaLibraryStore.swift in Sources */,
+				7435427C083FEB5C396DC0AF /* CarPlaySceneDelegate.swift in Sources */,
 				7679010937D38C1D9A2F5A8D /* LibraryStore.swift in Sources */,
 				E43C4D10001A4610D736A598 /* Models.swift in Sources */,
 				5FB27F96C2400D325DFA6EC2 /* MusicPlayerApp.swift in Sources */,
@@ -183,6 +207,10 @@
 			buildActionMask = 2147483647;
 			files = (
 				0901BC77E7D5E40082A6C3C9 /* AppModel.swift in Sources */,
+				77D6AC89F28E3083810AF477 /* AppGroup.swift in Sources */,
+				37CECA5BDD234E8166E34E29 /* FavoritesStore.swift in Sources */,
+				7A8EF06E268AD37EF1921908 /* BookProgressStore.swift in Sources */,
+				602CB2741E81E806B4DD1AFD /* MediaLibraryStore.swift in Sources */,
 				3083235E78097B70F7072204 /* LibraryStore.swift in Sources */,
 				E770B076D008AFE5B1E70464 /* Models.swift in Sources */,
 				7C0508D0D98135A4B5556528 /* MusicPlayerApp.swift in Sources */,
@@ -271,7 +299,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = KMW97A6XG2;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -292,7 +320,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.1.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -339,7 +367,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				CODE_SIGN_STYLE = Automatic;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = KMW97A6XG2;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -354,7 +382,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MACOSX_DEPLOYMENT_TARGET = 15.0;
-				MARKETING_VERSION = 1.0.0;
+				MARKETING_VERSION = 1.1.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
