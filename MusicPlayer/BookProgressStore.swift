@@ -26,6 +26,11 @@ final class BookProgressStore {
         persist()
     }
 
+    func clear() {
+        positions = [:]
+        persist()
+    }
+
     private func load() {
         guard let data = try? Data(contentsOf: fileURL),
               let snapshot = try? decoder.decode([String: BookProgress].self, from: data) else { return }

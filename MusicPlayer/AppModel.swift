@@ -91,6 +91,14 @@ final class AppModel: ObservableObject {
         favorites.toggle(track)
     }
 
+    func resetLibrary() {
+        player.clear()
+        favorites.clear()
+        bookProgress.clear()
+        mediaLibrary.reset()
+        library.reset()
+    }
+
     private static let songSortKey = "MusicPlayer.songSort"
     private static let songSortOrderKey = "MusicPlayer.songSortOrder"
 }

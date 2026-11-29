@@ -21,7 +21,7 @@ struct RootView: View {
     @State private var didOpenRestoredFolder = false
     @State private var showPlayer = false
     @State private var showFolderPicker = false
-    @State private var showFilePicker = false
+    @State private var showResetConfirmation = false
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
     #if os(iOS)
     @State private var sidebarBeforeSearch: String?
@@ -31,6 +31,7 @@ struct RootView: View {
         app.library.folders.isEmpty
             && app.library.tracks.isEmpty
             && app.mediaLibrary.tracks.isEmpty
+            && !app.mediaLibrary.isEnabled
             && !app.library.isScanning
     }
 
@@ -39,9 +40,13 @@ struct RootView: View {
             if libraryIsEmpty {
                 WelcomeView(
                     chooseFolder: chooseFolder,
-                    addFiles: chooseFiles,
                     useOnDeviceLibrary: {
-                        Task { await app.mediaLibrary.requestAccessAndLoad() }
+                        Task {
+                            await app.mediaLibrary.requestAccessAndLoad()
+                            if app.mediaLibrary.isEnabled {
+                                selectedSidebarID = SidebarSpecial.onThisPhone.rawValue
+                            }
+                        }
                     }
                 )
             } else {
@@ -57,9 +62,6 @@ struct RootView: View {
         .background {
             FolderPickerPresenter(isPresented: $showFolderPicker) { urls in
                 app.library.add(urls: urls)
-            }
-            FilePickerPresenter(isPresented: $showFilePicker) { urls in
-                app.library.importAudioFiles(urls)
             }
         }
         .onOpenURL { url in
@@ -127,9 +129,6 @@ struct RootView: View {
                     Button(action: chooseFolder) {
                         Label("Add Folder", systemImage: "folder.badge.plus")
                     }
-                    Button(action: chooseFiles) {
-                        Label("Add Files", systemImage: "doc.badge.plus")
-                    }
                     #if os(iOS)
                     Button {
                         Task { await app.mediaLibrary.requestAccessAndLoad() }
@@ -146,6 +145,11 @@ struct RootView: View {
                         Label("Rescan", systemImage: "arrow.clockwise")
                     }
                     .disabled(app.library.isScanning)
+                    Button(role: .destructive) {
+                        showResetConfirmation = true
+                    } label: {
+                        Label("Reset", systemImage: "arrow.counterclockwise.circle")
+                    }
                     if !app.library.statusMessage.isEmpty {
                         Text(app.library.statusMessage)
                             .font(.footnote)
@@ -223,6 +227,20 @@ struct RootView: View {
         #if os(macOS)
         .toolbarBackground(.visible, for: .windowToolbar)
         #endif
+        .confirmationDialog("Reset your library?", isPresented: $showResetConfirmation, titleVisibility: .visible) {
+            Button("Reset Library", role: .destructive, action: resetLibrary)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All folders and songs are removed from Cassette. Your music files are not deleted. You can add folders again at any time.")
+        }
+    }
+
+    private func resetLibrary() {
+        app.resetLibrary()
+        selectedSidebarID = nil
+        focusedTrackID = nil
+        query = ""
+        searchPresented = false
     }
 
     private func playFromSearch(_ track: Track) {
@@ -418,14 +436,6 @@ struct RootView: View {
         showFolderPicker = true
         #endif
     }
-
-    private func chooseFiles() {
-        #if os(macOS)
-        app.library.pickAudioFiles()
-        #else
-        showFilePicker = true
-        #endif
-    }
 }
 
 private enum SidebarSpecial: String {
@@ -446,8 +456,8 @@ private struct SidebarFolder: Identifiable, Hashable {
 }
 
 private struct WelcomeView: View {
+    @EnvironmentObject private var app: AppModel
     var chooseFolder: () -> Void
-    var addFiles: () -> Void
     var useOnDeviceLibrary: () -> Void
 
     var body: some View {
@@ -465,13 +475,21 @@ private struct WelcomeView: View {
                 Button("Choose Music Folder", action: chooseFolder)
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                Button("Add Audio Files", action: addFiles)
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
                 #if os(iOS)
                 Button("Use Songs on This iPhone", action: useOnDeviceLibrary)
                     .buttonStyle(.bordered)
                     .controlSize(.large)
+                if app.mediaLibrary.isLoading {
+                    ProgressView("Checking music on this iPhone…")
+                        .font(.footnote)
+                }
+                if !app.mediaLibrary.statusMessage.isEmpty {
+                    Text(app.mediaLibrary.statusMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 420)
+                }
                 #endif
             }
             Text("Tip: Share or AirDrop audio into Cassette, or pick files from Downloads.")
@@ -536,11 +554,28 @@ private struct MediaLibraryList: View {
                 ContentUnavailableView(
                     "Songs on this iPhone",
                     systemImage: "iphone",
-                    description: Text("Allow access to play music already on your device.")
+                    description: Text(
+                        app.mediaLibrary.statusMessage.isEmpty
+                            ? "Allow access to play music already on your device."
+                            : app.mediaLibrary.statusMessage
+                    )
                 )
+                #if os(iOS)
+                if app.mediaLibrary.authorization == .denied || app.mediaLibrary.authorization == .restricted {
+                    Button("Open Settings") {
+                        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                        UIApplication.shared.open(url)
+                    }
+                } else {
+                    Button("Allow Media Library Access") {
+                        Task { await app.mediaLibrary.requestAccessAndLoad() }
+                    }
+                }
+                #else
                 Button("Allow Media Library Access") {
                     Task { await app.mediaLibrary.requestAccessAndLoad() }
                 }
+                #endif
             } else if songs.isEmpty {
                 ContentUnavailableView(
                     "No playable songs",
@@ -1416,51 +1451,6 @@ private struct FolderPickerPresenter: UIViewControllerRepresentable {
     }
 }
 
-private struct FilePickerPresenter: UIViewControllerRepresentable {
-    @Binding var isPresented: Bool
-    var onPick: ([URL]) -> Void
-
-    private static var audioTypes: [UTType] {
-        var types: [UTType] = [.audio, .mp3, .mpeg4Audio, .aiff, .wav]
-        if let flac = UTType(filenameExtension: "flac") { types.append(flac) }
-        if let aac = UTType(filenameExtension: "aac") { types.append(aac) }
-        return types
-    }
-
-    func makeUIViewController(context: Context) -> UIViewController {
-        UIViewController()
-    }
-
-    func updateUIViewController(_ controller: UIViewController, context: Context) {
-        guard isPresented, controller.presentedViewController == nil else { return }
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: Self.audioTypes, asCopy: false)
-        picker.allowsMultipleSelection = true
-        picker.delegate = context.coordinator
-        context.coordinator.parent = self
-        controller.present(picker, animated: true)
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
-    }
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        var parent: FilePickerPresenter
-
-        init(parent: FilePickerPresenter) {
-            self.parent = parent
-        }
-
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            parent.isPresented = false
-            parent.onPick(urls)
-        }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            parent.isPresented = false
-        }
-    }
-}
 #endif
 
 #if os(macOS)

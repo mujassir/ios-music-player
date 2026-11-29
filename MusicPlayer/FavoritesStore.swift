@@ -48,6 +48,12 @@ final class FavoritesStore: ObservableObject {
         save()
     }
 
+    func clear() {
+        guard !keys.isEmpty else { return }
+        keys = []
+        save()
+    }
+
     /// Resolves favorites against the current library; drops orphaned keys quietly.
     func resolvedTracks(from libraryTracks: [Track]) -> [Track] {
         let byKey = Dictionary(uniqueKeysWithValues: libraryTracks.map { ($0.stableKey, $0) })
