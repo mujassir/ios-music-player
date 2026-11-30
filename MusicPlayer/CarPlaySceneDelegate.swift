@@ -4,9 +4,9 @@ import Intents
 import MediaPlayer
 import UIKit
 
-/// CarPlay Audio templates: library browse, favorites, artists, now playing.
+/// CarPlay Audio templates: library (folders → songs), favorites, now playing.
 /// CarPlay doesn't give audio apps a typed search screen; voice search goes through Siri
-/// (`SiriMediaHandler`), and Artists gives a quick way to browse by tapping.
+/// (`SiriMediaHandler`).
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     private var interfaceController: CPInterfaceController?
 
@@ -35,38 +35,29 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let favorites = CPListTemplate(title: "Favorites", sections: [favoritesSection()])
         favorites.tabImage = UIImage(systemName: "heart.fill")
 
-        let artists = CPListTemplate(title: "Artists", sections: [artistsSection()])
-        artists.tabImage = UIImage(systemName: "music.mic")
-
-        return CPTabBarTemplate(templates: [library, favorites, artists])
+        return CPTabBarTemplate(templates: [library, favorites])
     }
 
+    /// Folder list only — tapping a folder pushes that folder's songs.
     @MainActor
     private func librarySection() -> CPListSection {
         let app = AppModel.shared
-        var items: [CPListItem] = []
-
-        let onPhone = CPListItem(
-            text: "On This iPhone",
-            detailText: "\(app.mediaLibrary.tracks.count) songs"
-        )
-        onPhone.handler = { [weak self] _, completion in
-            Task { @MainActor in
-                let template = CPListTemplate(
-                    title: "On This iPhone",
-                    sections: [self?.tracksSection(app.mediaLibrary.tracks) ?? CPListSection(items: [])]
-                )
-                self?.interfaceController?.pushTemplate(template, animated: true) { _, _ in completion() }
-            }
+        let folders = app.library.folders
+        guard !folders.isEmpty else {
+            return CPListSection(items: [
+                CPListItem(text: "No library yet", detailText: "Add folders in Cassette")
+            ])
         }
-        items.append(onPhone)
 
-        for folder in app.library.folders {
-            let count = app.library.tracks.filter { $0.folderID == folder.id }.count
-            let item = CPListItem(text: folder.name, detailText: "\(count) songs")
+        let items: [CPListItem] = folders.map { folder in
+            let tracks = app.library.tracks.filter { $0.folderID == folder.id }
+            let item = CPListItem(
+                text: folder.name,
+                detailText: tracks.count == 1 ? "1 song" : "\(tracks.count) songs"
+            )
+            item.accessoryType = .disclosureIndicator
             item.handler = { [weak self] _, completion in
                 Task { @MainActor in
-                    let tracks = app.library.tracks.filter { $0.folderID == folder.id }
                     let template = CPListTemplate(
                         title: folder.name,
                         sections: [self?.tracksSection(tracks) ?? CPListSection(items: [])]
@@ -74,11 +65,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                     self?.interfaceController?.pushTemplate(template, animated: true) { _, _ in completion() }
                 }
             }
-            items.append(item)
-        }
-
-        if items.isEmpty {
-            items.append(CPListItem(text: "No library yet", detailText: "Add folders or songs in Cassette"))
+            return item
         }
         return CPListSection(items: items)
     }
@@ -91,33 +78,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             return
         }
         controller.pushTemplate(CPNowPlayingTemplate.shared, animated: true) { _, _ in completion() }
-    }
-
-    @MainActor
-    private func artistsSection() -> CPListSection {
-        let byArtist = Dictionary(grouping: AppModel.shared.allTracks) { $0.artist }
-        let names = byArtist.keys
-            .filter { !$0.isEmpty }
-            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-        let items: [CPListItem] = names.prefix(CPListTemplate.maximumItemCount).map { name in
-            let tracks = (byArtist[name] ?? []).sorted {
-                if $0.album != $1.album { return $0.album.localizedCaseInsensitiveCompare($1.album) == .orderedAscending }
-                return $0.trackNumber < $1.trackNumber
-            }
-            let item = CPListItem(text: name, detailText: tracks.count == 1 ? "1 song" : "\(tracks.count) songs")
-            item.accessoryType = .disclosureIndicator
-            item.handler = { [weak self] _, completion in
-                Task { @MainActor in
-                    let template = CPListTemplate(title: name, sections: [self?.tracksSection(tracks) ?? CPListSection(items: [])])
-                    self?.interfaceController?.pushTemplate(template, animated: true) { _, _ in completion() }
-                }
-            }
-            return item
-        }
-        if items.isEmpty {
-            return CPListSection(items: [CPListItem(text: "No artists yet", detailText: "Add folders or songs in Cassette")])
-        }
-        return CPListSection(items: items)
     }
 
     @MainActor
