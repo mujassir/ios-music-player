@@ -1,4 +1,4 @@
-# Cassette 1.2.0 (build 2)
+# Cassette 1.2.0 (build 3)
 
 ## What's New in This Version
 
@@ -7,6 +7,8 @@
 Favorites: tap the heart on any song, then play all your favorites from the library.
 
 On This iPhone: play songs already saved in the Music app, alongside your folders.
+
+CarPlay: browse folders in Library, Favorites, and Search (type or ask Siri).
 
 Audiobook mode: change playback speed, skip back 15 or forward 30 seconds, and pick up where you left off in each book.
 
@@ -50,8 +52,8 @@ None. The app works the same in every region where it is available.
 6. REGULATED INDUSTRY / THIRD-PARTY MATERIAL
 Not applicable. Cassette ships with no music or other third-party content and plays only files the user already has. The sample files are synthesized test tones with fictional titles, made for this review.
 
-FROM 1.1 (unchanged)
-CarPlay (CarPlay Audio entitlement granted): Library, Favorites and Artists tabs; picking a song opens Now Playing. Siri: "Hey Siri, play Road Trip in Cassette" or "Hey Siri, shuffle Cassette". Reset: tap Reset under Add Folder and Rescan, then Reset to confirm (files are not deleted).
+FROM 1.1 (updated for build 3)
+CarPlay (CarPlay Audio entitlement granted): Library (folders → songs), Search (typed on iOS 27+, plus Siri row), and Favorites tabs; picking a song opens Now Playing. Siri: "Hey Siri, play Road Trip in Cassette" or "Hey Siri, shuffle Cassette", or tap the Siri row in CarPlay. Reset: tap Reset under Add Folder and Rescan, then Reset to confirm (files are not deleted).
 
 NEW IN 1.2
 a) Favorites: tap the heart on a song; Favorites appears in the library once it has songs.
@@ -61,5 +63,6 @@ d) Sleep timer: after a set time or at the end of the song.
 e) Now Playing widget for the Home Screen.
 f) Add audio files from Files or the Share sheet, not just whole folders.
 g) Search highlights the typed text; an update prompt shows when a new version is on the App Store.
+h) CarPlay Search tab and Siri assistant cell for voice play (build 3).
 
 ---
