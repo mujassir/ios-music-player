@@ -4,11 +4,13 @@ import Intents
 import MediaPlayer
 import UIKit
 
-/// CarPlay Audio templates: library (folders → songs), favorites, now playing.
-/// CarPlay doesn't give audio apps a typed search screen; voice search goes through Siri
-/// (`SiriMediaHandler`).
+/// CarPlay Audio templates: library (folders → songs), search, favorites, now playing.
+/// Typed search uses `CPSearchTemplate` on iOS 27+ (allowed for CarPlay audio).
+/// Older systems fall back to a Siri tip; voice search always works via `SiriMediaHandler`.
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     private var interfaceController: CPInterfaceController?
+    private var searchTab: CPListTemplate?
+    private lazy var searchController = CarPlaySearchController(scene: self)
 
     func templateApplicationScene(
         _ templateApplicationScene: CPTemplateApplicationScene,
@@ -16,7 +18,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     ) {
         self.interfaceController = interfaceController
         Task { @MainActor in
-            interfaceController.setRootTemplate(makeTabBar(), animated: true) { _, _ in }
+            let tabBar = makeTabBar()
+            tabBar.delegate = self
+            interfaceController.setRootTemplate(tabBar, animated: true) { _, _ in }
         }
     }
 
@@ -25,17 +29,24 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didDisconnectInterfaceController interfaceController: CPInterfaceController
     ) {
         self.interfaceController = nil
+        searchTab = nil
     }
 
     @MainActor
     private func makeTabBar() -> CPTabBarTemplate {
         let library = CPListTemplate(title: "Library", sections: [librarySection()])
         library.tabImage = UIImage(systemName: "music.note.list")
+        if #available(iOS 27.0, *) {
+            library.trailingNavigationBarButtons = [searchBarButton()]
+        }
+
+        let search = makeSearchTab()
+        searchTab = search
 
         let favorites = CPListTemplate(title: "Favorites", sections: [favoritesSection()])
         favorites.tabImage = UIImage(systemName: "heart.fill")
 
-        return CPTabBarTemplate(templates: [library, favorites])
+        return CPTabBarTemplate(templates: [library, search, favorites])
     }
 
     /// Folder list only — tapping a folder pushes that folder's songs.
@@ -71,7 +82,58 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     @MainActor
-    private func showNowPlaying(_ completion: @escaping () -> Void) {
+    private func makeSearchTab() -> CPListTemplate {
+        let template: CPListTemplate
+        if #available(iOS 27.0, *) {
+            let item = CPListItem(
+                text: "Search Library",
+                detailText: "Songs, artists, and albums"
+            )
+            item.handler = { [weak self] _, completion in
+                self?.presentSearch(completion)
+            }
+            template = CPListTemplate(title: "Search", sections: [CPListSection(items: [item])])
+            template.trailingNavigationBarButtons = [searchBarButton()]
+        } else {
+            let item = CPListItem(
+                text: "Ask Siri",
+                detailText: "Say “Hey Siri, play … in Cassette”"
+            )
+            template = CPListTemplate(title: "Search", sections: [CPListSection(items: [item])])
+        }
+        template.tabImage = UIImage(systemName: "magnifyingglass")
+        return template
+    }
+
+    @available(iOS 27.0, *)
+    @MainActor
+    private func searchBarButton() -> CPBarButton {
+        CPBarButton(image: UIImage(systemName: "magnifyingglass") ?? UIImage()) { [weak self] _ in
+            self?.presentSearch { }
+        }
+    }
+
+    @MainActor
+    func presentSearch(_ completion: @escaping () -> Void) {
+        guard #available(iOS 27.0, *) else {
+            completion()
+            return
+        }
+        guard let controller = interfaceController else {
+            completion()
+            return
+        }
+        if controller.topTemplate is CPSearchTemplate {
+            completion()
+            return
+        }
+        let search = CPSearchTemplate()
+        search.delegate = searchController
+        controller.pushTemplate(search, animated: true) { _, _ in completion() }
+    }
+
+    @MainActor
+    func showNowPlaying(_ completion: @escaping () -> Void) {
         guard let controller = interfaceController,
               !(controller.topTemplate is CPNowPlayingTemplate) else {
             completion()
@@ -86,7 +148,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     @MainActor
-    private func tracksSection(_ tracks: [Track]) -> CPListSection {
+    func tracksSection(_ tracks: [Track]) -> CPListSection {
         let limited = Array(tracks.prefix(50))
         let items: [CPListItem] = limited.map { track in
             let item = CPListItem(text: track.title, detailText: track.artist)
@@ -105,7 +167,73 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 }
 
-/// Siri / media intent support — voice-first CarPlay search path.
+extension CarPlaySceneDelegate: CPTabBarTemplateDelegate {
+    func tabBarTemplate(_ tabBarTemplate: CPTabBarTemplate, didSelect selectTemplate: CPTemplate) {
+        guard #available(iOS 27.0, *),
+              selectTemplate === searchTab else { return }
+        // Open the keyboard search as soon as the Search tab is chosen.
+        presentSearch { }
+    }
+}
+
+/// Typed CarPlay search (iOS 27+ audio apps).
+@MainActor
+final class CarPlaySearchController: NSObject, CPSearchTemplateDelegate {
+    private weak var scene: CarPlaySceneDelegate?
+
+    init(scene: CarPlaySceneDelegate) {
+        self.scene = scene
+        super.init()
+    }
+
+    nonisolated func searchTemplate(
+        _ searchTemplate: CPSearchTemplate,
+        updatedSearchText searchText: String,
+        completionHandler: @escaping ([CPListItem]) -> Void
+    ) {
+        Task { @MainActor in
+            let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else {
+                completionHandler([])
+                return
+            }
+            let matches = LibrarySearch.ranked(AppModel.shared.allTracks, query: query) {
+                [$0.title, $0.artist, $0.album]
+            }
+            let items: [CPListItem] = matches.prefix(CPListTemplate.maximumItemCount).map { track in
+                let item = CPListItem(text: track.title, detailText: "\(track.artist) · \(track.album)")
+                item.userInfo = track.id
+                item.handler = { [weak self] _, completion in
+                    Task { @MainActor in
+                        AppModel.shared.playSongInItsFolder(track)
+                        self?.scene?.showNowPlaying(completion)
+                    }
+                }
+                return item
+            }
+            completionHandler(items)
+        }
+    }
+
+    nonisolated func searchTemplate(
+        _ searchTemplate: CPSearchTemplate,
+        selectedResult item: CPListItem,
+        completionHandler: @escaping () -> Void
+    ) {
+        Task { @MainActor in
+            if let id = item.userInfo as? UUID,
+               let track = AppModel.shared.allTracks.first(where: { $0.id == id }) {
+                AppModel.shared.playSongInItsFolder(track)
+                scene?.showNowPlaying(completionHandler)
+            } else {
+                // Handler on the list item may already have started playback.
+                scene?.showNowPlaying(completionHandler)
+            }
+        }
+    }
+}
+
+/// Siri / media intent support — voice search path (all iOS versions).
 final class CassetteIntentHandler: NSObject, INPlayMediaIntentHandling {
     func handle(intent: INPlayMediaIntent, completion: @escaping (INPlayMediaIntentResponse) -> Void) {
         Task { @MainActor in
