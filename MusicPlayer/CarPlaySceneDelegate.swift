@@ -5,8 +5,8 @@ import MediaPlayer
 import UIKit
 
 /// CarPlay Audio templates: library (folders → songs), search, favorites, now playing.
-/// Typed search uses `CPSearchTemplate` on iOS 27+ (allowed for CarPlay audio).
-/// Older systems fall back to a Siri tip; voice search always works via `SiriMediaHandler`.
+/// Voice: Siri assistant cell (`CPAssistantCellConfiguration.playMedia`) → `INPlayMediaIntent`
+/// via `SiriMediaHandler`. Typed search uses `CPSearchTemplate` on iOS 27+.
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     private var interfaceController: CPInterfaceController?
     private var searchTab: CPListTemplate?
@@ -32,9 +32,23 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         searchTab = nil
     }
 
+    /// Siri row that starts a “play … in Cassette” media request (steering-wheel / Hey Siri too).
+    @MainActor
+    private func playMediaAssistant() -> CPAssistantCellConfiguration {
+        CPAssistantCellConfiguration(
+            position: .top,
+            visibility: .always,
+            assistantAction: .playMedia
+        )
+    }
+
     @MainActor
     private func makeTabBar() -> CPTabBarTemplate {
-        let library = CPListTemplate(title: "Library", sections: [librarySection()])
+        let library = CPListTemplate(
+            title: "Library",
+            sections: [librarySection()],
+            assistantCellConfiguration: playMediaAssistant()
+        )
         library.tabImage = UIImage(systemName: "music.note.list")
         if #available(iOS 27.0, *) {
             library.trailingNavigationBarButtons = [searchBarButton()]
@@ -43,7 +57,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let search = makeSearchTab()
         searchTab = search
 
-        let favorites = CPListTemplate(title: "Favorites", sections: [favoritesSection()])
+        let favorites = CPListTemplate(
+            title: "Favorites",
+            sections: [favoritesSection()],
+            assistantCellConfiguration: playMediaAssistant()
+        )
         favorites.tabImage = UIImage(systemName: "heart.fill")
 
         return CPTabBarTemplate(templates: [library, search, favorites])
@@ -83,23 +101,30 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     @MainActor
     private func makeSearchTab() -> CPListTemplate {
-        let template: CPListTemplate
+        var items: [CPListItem] = []
         if #available(iOS 27.0, *) {
-            let item = CPListItem(
-                text: "Search Library",
+            let typed = CPListItem(
+                text: "Type to search",
                 detailText: "Songs, artists, and albums"
             )
-            item.handler = { [weak self] _, completion in
+            typed.handler = { [weak self] _, completion in
                 self?.presentSearch(completion)
             }
-            template = CPListTemplate(title: "Search", sections: [CPListSection(items: [item])])
+            items.append(typed)
+        }
+        let voice = CPListItem(
+            text: "Voice with Siri",
+            detailText: "Tap the Siri row above, or say “Hey Siri, play … in Cassette”"
+        )
+        items.append(voice)
+
+        let template = CPListTemplate(
+            title: "Search",
+            sections: [CPListSection(items: items)],
+            assistantCellConfiguration: playMediaAssistant()
+        )
+        if #available(iOS 27.0, *) {
             template.trailingNavigationBarButtons = [searchBarButton()]
-        } else {
-            let item = CPListItem(
-                text: "Ask Siri",
-                detailText: "Say “Hey Siri, play … in Cassette”"
-            )
-            template = CPListTemplate(title: "Search", sections: [CPListSection(items: [item])])
         }
         template.tabImage = UIImage(systemName: "magnifyingglass")
         return template
