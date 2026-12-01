@@ -27,6 +27,7 @@ struct RootView: View {
     @State private var sidebarBeforeSearch: String?
     @StateObject private var updates = UpdateChecker.shared
     @Environment(\.scenePhase) private var scenePhase
+    @State private var showWhatsNew = false
     #endif
 
     private var libraryIsEmpty: Bool {
@@ -70,12 +71,23 @@ struct RootView: View {
             app.library.importAudioFiles([url])
         }
         // App Store update check: at most once a day, on launch and when coming back to the app.
-        .task { await updates.check() }
+        .task {
+            // What's New first, once per updated version; the update alert waits for it.
+            if WhatsNew.shouldShow(existingUser: WhatsNew.hasEarlierUse(app)) {
+                showWhatsNew = true
+            }
+            await updates.check()
+        }
         .onChange(of: scenePhase) { old, phase in
             guard phase == .active, old == .background else { return }
             Task { await updates.check() }
         }
-        .alert("Update available", isPresented: $updates.showsPrompt) {
+        .sheet(isPresented: $showWhatsNew, onDismiss: { WhatsNew.markSeen() }) {
+            WhatsNewView(features: WhatsNew.currentFeatures) {
+                showWhatsNew = false
+            }
+        }
+        .alert("Update available", isPresented: updatePromptBinding) {
             Button("Update") { updates.openAppStore() }
             Button("Not Now", role: .cancel) { updates.skipAvailableVersion() }
         } message: {
@@ -85,6 +97,16 @@ struct RootView: View {
         }
         #endif
     }
+
+    #if os(iOS)
+    /// The update alert, held back while the What's New sheet is on screen.
+    private var updatePromptBinding: Binding<Bool> {
+        Binding(
+            get: { updates.showsPrompt && !showWhatsNew },
+            set: { updates.showsPrompt = $0 }
+        )
+    }
+    #endif
 
     private var libraryShell: some View {
         VStack(spacing: 0) {

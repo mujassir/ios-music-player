@@ -1,10 +1,10 @@
-# Cassette 1.3.0 (build 1)
+# Cassette 1.3.0 (build 3)
 
 ## What's New in This Version
 
 ---
 
-CarPlay: browse folders in Library, Favorites, and Search (type or ask Siri).
+CarPlay: browse the folders inside your music folder, play your Favorites, or say "Hey Siri, play Jazz in Cassette".
 
 Favorites: tap the heart on any song, then play all your favorites from the library.
 
@@ -53,9 +53,11 @@ None. The app works the same in every region where it is available.
 Not applicable. Cassette ships with no music or other third-party content and plays only files the user already has. The sample files are synthesized test tones with fictional titles, made for this review.
 
 FROM 1.1 / 1.2
-CarPlay (CarPlay Audio entitlement granted): Library (folders → songs), Search (typed on iOS 27+, plus Siri row), and Favorites tabs; picking a song opens Now Playing. Siri: "Hey Siri, play Road Trip in Cassette" or "Hey Siri, shuffle Cassette", or tap the Siri row in CarPlay. Reset: tap Reset under Add Folder and Rescan, then Reset to confirm (files are not deleted). Favorites, On This iPhone, audiobook mode, sleep timer, Home Screen widget, file share import, search highlights, and App Store update check remain as in 1.2.
+CarPlay (CarPlay Audio entitlement granted): Library and Favorites tabs, each with a Siri row at the top; picking a song opens Now Playing. Siri: "Hey Siri, play Road Trip in Cassette" or "Hey Siri, shuffle Cassette", or tap the Siri row in CarPlay. Reset: tap Reset under Add Folder and Rescan, then Reset to confirm (files are not deleted). Favorites, On This iPhone, audiobook mode, sleep timer, Home Screen widget, file share import, search highlights, and App Store update check remain as in 1.2.
 
 NEW IN 1.3
-a) CarPlay Library shows folders first (not a flat song list); Search and Favorites tabs; typed search and Siri assistant cell for voice play.
+a) CarPlay Library lists the folders inside each added folder, with song counts; a folder with subfolders opens to those first, then its songs. Tabs are Library and Favorites only.
+b) Siri can play a folder by name, e.g. "Hey Siri, play Jazz in Cassette".
+c) A one-time What's New screen after updating (not shown on new installs).
 
 ---

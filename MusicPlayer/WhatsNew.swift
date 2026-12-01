@@ -1,0 +1,134 @@
+#if os(iOS)
+import SwiftUI
+
+/// A one-time "What's New" sheet shown the first time an updated Cassette opens.
+/// New installs never see it; it only appears for versions listed in `releases`.
+enum WhatsNew {
+    struct Feature: Identifiable {
+        var id: String { title }
+        var symbol: String
+        var title: String
+        var detail: String
+    }
+
+    /// Features to show per version. A version with no entry shows nothing.
+    static let releases: [String: [Feature]] = [
+        "1.3.0": [
+            Feature(
+                symbol: "heart.fill",
+                title: "Favorites",
+                detail: "Tap the heart on any song, then play all your favorites in one place."
+            ),
+            Feature(
+                symbol: "apps.iphone",
+                title: "Home Screen widget",
+                detail: "See what\u{2019}s playing at a glance, right from your Home Screen."
+            ),
+            Feature(
+                symbol: "car.fill",
+                title: "CarPlay, rebuilt",
+                detail: "Browse your folders in the car, or say \u{201C}Hey Siri, play Jazz in Cassette.\u{201D}"
+            )
+        ]
+    ]
+
+    private static let lastSeenKey = "whatsNew.lastSeenVersion"
+
+    static var currentVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+    }
+
+    static var currentFeatures: [Feature] { releases[currentVersion] ?? [] }
+
+    /// Decides once per launch whether to show the sheet, and records the version.
+    /// - Parameter existingUser: true when this device already used an earlier Cassette
+    ///   (versions before 1.3 never saved a "last seen" version, so we look for their data).
+    @MainActor
+    static func shouldShow(existingUser: Bool, defaults: UserDefaults = .standard) -> Bool {
+        let current = currentVersion
+        let lastSeen = defaults.string(forKey: lastSeenKey)
+        guard lastSeen != current else { return false }
+
+        let isUpdate = lastSeen != nil || existingUser
+        guard isUpdate, !currentFeatures.isEmpty else {
+            // New install, or nothing to announce: remember this version quietly.
+            defaults.set(current, forKey: lastSeenKey)
+            return false
+        }
+        return true
+    }
+
+    static func markSeen(defaults: UserDefaults = .standard) {
+        defaults.set(currentVersion, forKey: lastSeenKey)
+    }
+
+    /// Signs that an earlier version of Cassette was used on this device.
+    @MainActor
+    static func hasEarlierUse(_ app: AppModel, defaults: UserDefaults = .standard) -> Bool {
+        if !app.library.folders.isEmpty || !app.library.tracks.isEmpty { return true }
+        let earlierKeys = [
+            "MusicPlayer.songSort",
+            "MusicPlayer.songSortOrder",
+            "MusicPlayer.EQPreset",
+            "updateChecker.lastCheck"
+        ]
+        return earlierKeys.contains { defaults.object(forKey: $0) != nil }
+    }
+}
+
+struct WhatsNewView: View {
+    var features: [WhatsNew.Feature]
+    var onContinue: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 32) {
+                    VStack(spacing: 8) {
+                        Text("What\u{2019}s New in Cassette")
+                            .font(.largeTitle.bold())
+                            .multilineTextAlignment(.center)
+                        Text("Version \(WhatsNew.currentVersion)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 48)
+
+                    ForEach(features) { feature in
+                        HStack(alignment: .top, spacing: 16) {
+                            Image(systemName: feature.symbol)
+                                .font(.title)
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 44)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(feature.title)
+                                    .font(.headline)
+                                Text(feature.detail)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+                .padding(.horizontal, 32)
+            }
+
+            Button(action: onContinue) {
+                Text("Continue")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .padding(.horizontal, 32)
+            .padding(.bottom, 24)
+        }
+        .frame(maxWidth: 560)
+        .interactiveDismissDisabled()
+    }
+}
+#endif

@@ -20,9 +20,17 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     ) {
         self.interfaceController = interfaceController
         Task { @MainActor in
-            interfaceController.setRootTemplate(makeTabBar(), animated: true) { _, _ in }
+            interfaceController.setRootTemplate(makeTabBar(), animated: false) { [weak self] _, _ in
+                // Opening Cassette with a song loaded goes straight to Now Playing.
+                self?.showNowPlayingIfLoaded()
+            }
             observeLibrary()
         }
+    }
+
+    /// Coming back to Cassette in CarPlay (from Maps, the Home screen or Siri) shows Now Playing.
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        Task { @MainActor in showNowPlayingIfLoaded() }
     }
 
     func templateApplicationScene(
@@ -78,6 +86,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 self.libraryTemplate?.updateSections(self.librarySections())
                 self.favoritesTemplate?.updateSections([self.favoritesSection()])
             }
+            .store(in: &observers)
+        NotificationCenter.default.publisher(for: .cassetteVoicePlaybackStarted)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.showNowPlaying { } }
             .store(in: &observers)
         app.objectWillChange
             .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
@@ -165,6 +177,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     // MARK: - Songs
+
+    /// Shows Now Playing when a song is loaded (playing or paused); otherwise stays on the tabs.
+    @MainActor
+    private func showNowPlayingIfLoaded() {
+        guard AppModel.shared.player.currentTrack != nil else { return }
+        showNowPlaying { }
+    }
 
     @MainActor
     func showNowPlaying(_ completion: @escaping () -> Void) {

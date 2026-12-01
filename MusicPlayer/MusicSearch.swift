@@ -67,6 +67,7 @@ enum MusicSearch {
             app.player.shuffle = true
         }
         app.player.play(tracks: match.tracks, startingAt: match.start)
+        NotificationCenter.default.post(name: .cassetteVoicePlaybackStarted, object: nil)
     }
 
     // MARK: - Kinds
@@ -177,6 +178,11 @@ enum MusicSearch {
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
         return value
     }
+}
+
+extension Notification.Name {
+    /// Posted when Siri or a Shortcut starts playback, so CarPlay can show Now Playing.
+    static let cassetteVoicePlaybackStarted = Notification.Name("cassetteVoicePlaybackStarted")
 }
 
 /// A folder of songs as Siri and Shortcuts see it: one per directory that holds tracks.

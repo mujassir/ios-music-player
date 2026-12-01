@@ -32,6 +32,7 @@ final class SiriMediaHandler: NSObject, INPlayMediaIntentHandling {
                     app.player.toggleShuffle()
                 }
                 app.player.play()
+                NotificationCenter.default.post(name: .cassetteVoicePlaybackStarted, object: nil)
                 completion(INPlayMediaIntentResponse(code: .success, userActivity: nil))
                 return
             }
