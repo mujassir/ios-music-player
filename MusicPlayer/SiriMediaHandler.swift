@@ -50,6 +50,13 @@ final class SiriMediaHandler: NSObject, INPlayMediaIntentHandling {
         guard let search = intent.mediaSearch else {
             return MusicSearch.libraryMatch(app.library.tracks)
         }
+        // "Play Jazz" often reaches us as a genre with no name. Folders are how people sort by
+        // style here, so try the genre as a folder name before falling back to the whole library.
+        if search.mediaName == nil, search.artistName == nil, search.albumName == nil,
+           let genre = search.genreNames?.first(where: { !$0.isEmpty }),
+           let folder = MusicSearch.folderMatch(genre, app: app) {
+            return folder
+        }
         let kind: MusicSearch.Kind?
         switch search.mediaType {
         case .song: kind = .song

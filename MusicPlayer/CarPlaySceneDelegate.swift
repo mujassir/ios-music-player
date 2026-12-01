@@ -1,16 +1,18 @@
 #if os(iOS)
 import CarPlay
+import Combine
 import Intents
 import MediaPlayer
 import UIKit
 
-/// CarPlay Audio templates: library (folders → songs), search, favorites, now playing.
+/// CarPlay Audio templates: Library (folders → songs), Favorites, Now Playing.
 /// Voice: Siri assistant cell (`CPAssistantCellConfiguration.playMedia`) → `INPlayMediaIntent`
-/// via `SiriMediaHandler`. Typed search uses `CPSearchTemplate` on iOS 27+.
+/// via `SiriMediaHandler`.
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     private var interfaceController: CPInterfaceController?
-    private var searchTab: CPListTemplate?
-    private lazy var searchController = CarPlaySearchController(scene: self)
+    private var libraryTemplate: CPListTemplate?
+    private var favoritesTemplate: CPListTemplate?
+    private var observers: Set<AnyCancellable> = []
 
     func templateApplicationScene(
         _ templateApplicationScene: CPTemplateApplicationScene,
@@ -18,9 +20,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     ) {
         self.interfaceController = interfaceController
         Task { @MainActor in
-            let tabBar = makeTabBar()
-            tabBar.delegate = self
-            interfaceController.setRootTemplate(tabBar, animated: true) { _, _ in }
+            interfaceController.setRootTemplate(makeTabBar(), animated: true) { _, _ in }
+            observeLibrary()
         }
     }
 
@@ -29,7 +30,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didDisconnectInterfaceController interfaceController: CPInterfaceController
     ) {
         self.interfaceController = nil
-        searchTab = nil
+        libraryTemplate = nil
+        favoritesTemplate = nil
+        observers.removeAll()
     }
 
     /// Siri row that starts a “play … in Cassette” media request (steering-wheel / Hey Siri too).
@@ -46,16 +49,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func makeTabBar() -> CPTabBarTemplate {
         let library = CPListTemplate(
             title: "Library",
-            sections: [librarySection()],
+            sections: librarySections(),
             assistantCellConfiguration: playMediaAssistant()
         )
         library.tabImage = UIImage(systemName: "music.note.list")
-        if #available(iOS 27.0, *) {
-            library.trailingNavigationBarButtons = [searchBarButton()]
-        }
-
-        let search = makeSearchTab()
-        searchTab = search
+        libraryTemplate = library
 
         let favorites = CPListTemplate(
             title: "Favorites",
@@ -63,99 +61,110 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             assistantCellConfiguration: playMediaAssistant()
         )
         favorites.tabImage = UIImage(systemName: "heart.fill")
+        favoritesTemplate = favorites
 
-        return CPTabBarTemplate(templates: [library, search, favorites])
+        return CPTabBarTemplate(templates: [library, favorites])
     }
 
-    /// Folder list only — tapping a folder pushes that folder's songs.
+    /// Keeps both tabs current when the library finishes loading or favorites change.
     @MainActor
-    private func librarySection() -> CPListSection {
+    private func observeLibrary() {
         let app = AppModel.shared
-        let folders = app.library.folders
-        guard !folders.isEmpty else {
-            return CPListSection(items: [
+        app.library.$tracks
+            .dropFirst()
+            .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.libraryTemplate?.updateSections(self.librarySections())
+                self.favoritesTemplate?.updateSections([self.favoritesSection()])
+            }
+            .store(in: &observers)
+        app.objectWillChange
+            .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.favoritesTemplate?.updateSections([self.favoritesSection()])
+            }
+            .store(in: &observers)
+    }
+
+    // MARK: - Library (folders)
+
+    /// The top level skips each added folder and lists what is inside it: its subfolders, plus
+    /// one row for songs that sit directly in it. An added folder with no subfolders is shown as itself.
+    @MainActor
+    private func librarySections() -> [CPListSection] {
+        let library = AppModel.shared.library
+        guard !library.tracks.isEmpty else {
+            return [CPListSection(items: [
                 CPListItem(text: "No library yet", detailText: "Add folders in Cassette")
-            ])
+            ])]
         }
 
-        let items: [CPListItem] = folders.map { folder in
-            let tracks = app.library.tracks.filter { $0.folderID == folder.id }
-            let item = CPListItem(
-                text: folder.name,
-                detailText: tracks.count == 1 ? "1 song" : "\(tracks.count) songs"
-            )
-            item.accessoryType = .disclosureIndicator
-            item.handler = { [weak self] _, completion in
-                Task { @MainActor in
-                    let template = CPListTemplate(
-                        title: folder.name,
-                        sections: [self?.tracksSection(tracks) ?? CPListSection(items: [])]
-                    )
-                    self?.interfaceController?.pushTemplate(template, animated: true) { _, _ in completion() }
-                }
-            }
-            return item
-        }
-        return CPListSection(items: items)
-    }
-
-    @MainActor
-    private func makeSearchTab() -> CPListTemplate {
         var items: [CPListItem] = []
-        if #available(iOS 27.0, *) {
-            let typed = CPListItem(
-                text: "Type to search",
-                detailText: "Songs, artists, and albums"
-            )
-            typed.handler = { [weak self] _, completion in
-                self?.presentSearch(completion)
+        for root in library.folders {
+            let tracks = library.tracks.filter { $0.folderID == root.id }
+            guard !tracks.isEmpty else { continue }
+            let level = CarPlayFolderLevel(tracks: tracks, path: "")
+            for child in level.subfolders {
+                items.append(folderItem(name: child.name, tracks: child.tracks, path: child.path))
             }
-            items.append(typed)
+            if !level.songs.isEmpty {
+                // Songs that are not in any subfolder: list them under the added folder's name.
+                items.append(songsItem(name: root.name, songs: level.songs))
+            }
         }
-        let voice = CPListItem(
-            text: "Voice with Siri",
-            detailText: "Tap the Siri row above, or say “Hey Siri, play … in Cassette”"
-        )
-        items.append(voice)
-
-        let template = CPListTemplate(
-            title: "Search",
-            sections: [CPListSection(items: items)],
-            assistantCellConfiguration: playMediaAssistant()
-        )
-        if #available(iOS 27.0, *) {
-            template.trailingNavigationBarButtons = [searchBarButton()]
-        }
-        template.tabImage = UIImage(systemName: "magnifyingglass")
-        return template
+        items.sort { $0.text?.localizedCaseInsensitiveCompare($1.text ?? "") == .orderedAscending }
+        return [CPListSection(items: Array(items.prefix(Self.maxItems)))]
     }
 
-    @available(iOS 27.0, *)
+    /// A folder row with its song count (counting songs in folders inside it too).
     @MainActor
-    private func searchBarButton() -> CPBarButton {
-        CPBarButton(image: UIImage(systemName: "magnifyingglass") ?? UIImage()) { [weak self] _ in
-            self?.presentSearch { }
+    private func folderItem(name: String, tracks: [Track], path: String) -> CPListItem {
+        let item = CPListItem(text: name, detailText: Self.songCount(tracks.count))
+        item.accessoryType = .disclosureIndicator
+        item.handler = { [weak self] _, completion in
+            Task { @MainActor in
+                guard let self else { return completion() }
+                let level = CarPlayFolderLevel(tracks: tracks, path: path)
+                let template: CPListTemplate
+                if level.subfolders.isEmpty {
+                    template = CPListTemplate(title: name, sections: [self.tracksSection(level.songs)])
+                } else {
+                    var sections: [CPListSection] = []
+                    let folders = level.subfolders.map {
+                        self.folderItem(name: $0.name, tracks: $0.tracks, path: $0.path)
+                    }
+                    sections.append(CPListSection(items: Array(folders.prefix(Self.maxItems)), header: "Folders", sectionIndexTitle: nil))
+                    let room = Self.maxItems - folders.count
+                    if !level.songs.isEmpty, room > 0 {
+                        let songs = self.trackItems(level.songs, limit: room)
+                        sections.append(CPListSection(items: songs, header: "Songs", sectionIndexTitle: nil))
+                    }
+                    template = CPListTemplate(title: name, sections: sections)
+                }
+                self.interfaceController?.pushTemplate(template, animated: true) { _, _ in completion() }
+            }
         }
+        return item
     }
 
+    /// A row for songs that sit directly in an added folder (not in a subfolder).
     @MainActor
-    func presentSearch(_ completion: @escaping () -> Void) {
-        guard #available(iOS 27.0, *) else {
-            completion()
-            return
+    private func songsItem(name: String, songs: [Track]) -> CPListItem {
+        let item = CPListItem(text: name, detailText: Self.songCount(songs.count))
+        item.accessoryType = .disclosureIndicator
+        item.handler = { [weak self] _, completion in
+            Task { @MainActor in
+                guard let self else { return completion() }
+                let template = CPListTemplate(title: name, sections: [self.tracksSection(songs)])
+                self.interfaceController?.pushTemplate(template, animated: true) { _, _ in completion() }
+            }
         }
-        guard let controller = interfaceController else {
-            completion()
-            return
-        }
-        if controller.topTemplate is CPSearchTemplate {
-            completion()
-            return
-        }
-        let search = CPSearchTemplate()
-        search.delegate = searchController
-        controller.pushTemplate(search, animated: true) { _, _ in completion() }
+        return item
     }
+
+    // MARK: - Songs
 
     @MainActor
     func showNowPlaying(_ completion: @escaping () -> Void) {
@@ -174,8 +183,18 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     @MainActor
     func tracksSection(_ tracks: [Track]) -> CPListSection {
-        let limited = Array(tracks.prefix(50))
-        let items: [CPListItem] = limited.map { track in
+        let items = trackItems(tracks, limit: Self.maxItems)
+        if items.isEmpty {
+            return CPListSection(items: [CPListItem(text: "Nothing here", detailText: nil)])
+        }
+        return CPListSection(items: items)
+    }
+
+    @MainActor
+    private func trackItems(_ tracks: [Track], limit: Int) -> [CPListItem] {
+        let app = AppModel.shared
+        let ordered = sortedSongs(tracks, by: app.songSort, order: app.songSortOrder)
+        return ordered.prefix(limit).map { track in
             let item = CPListItem(text: track.title, detailText: track.artist)
             item.handler = { [weak self] _, completion in
                 Task { @MainActor in
@@ -185,76 +204,47 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             }
             return item
         }
-        if items.isEmpty {
-            return CPListSection(items: [CPListItem(text: "Nothing here", detailText: nil)])
-        }
-        return CPListSection(items: items)
+    }
+
+    /// The most rows CarPlay shows in one list (it varies by car; at least 12).
+    @MainActor
+    private static var maxItems: Int { max(CPListTemplate.maximumItemCount, 12) }
+
+    private static func songCount(_ count: Int) -> String {
+        count == 1 ? "1 song" : "\(count) songs"
     }
 }
 
-extension CarPlaySceneDelegate: CPTabBarTemplateDelegate {
-    func tabBarTemplate(_ tabBarTemplate: CPTabBarTemplate, didSelect selectTemplate: CPTemplate) {
-        guard #available(iOS 27.0, *),
-              selectTemplate === searchTab else { return }
-        // Open the keyboard search as soon as the Search tab is chosen.
-        presentSearch { }
-    }
-}
-
-/// Typed CarPlay search (iOS 27+ audio apps).
-@MainActor
-final class CarPlaySearchController: NSObject, CPSearchTemplateDelegate {
-    private weak var scene: CarPlaySceneDelegate?
-
-    init(scene: CarPlaySceneDelegate) {
-        self.scene = scene
-        super.init()
+/// One level of an added folder: the folders directly inside `path` (each with every song
+/// beneath it) and the songs that sit directly in `path`.
+struct CarPlayFolderLevel {
+    struct Subfolder {
+        var name: String
+        var path: String
+        var tracks: [Track]
     }
 
-    nonisolated func searchTemplate(
-        _ searchTemplate: CPSearchTemplate,
-        updatedSearchText searchText: String,
-        completionHandler: @escaping ([CPListItem]) -> Void
-    ) {
-        Task { @MainActor in
-            let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !query.isEmpty else {
-                completionHandler([])
-                return
-            }
-            let matches = LibrarySearch.ranked(AppModel.shared.allTracks, query: query) {
-                [$0.title, $0.artist, $0.album]
-            }
-            let items: [CPListItem] = matches.prefix(CPListTemplate.maximumItemCount).map { track in
-                let item = CPListItem(text: track.title, detailText: "\(track.artist) · \(track.album)")
-                item.userInfo = track.id
-                item.handler = { [weak self] _, completion in
-                    Task { @MainActor in
-                        AppModel.shared.playSongInItsFolder(track)
-                        self?.scene?.showNowPlaying(completion)
-                    }
-                }
-                return item
-            }
-            completionHandler(items)
-        }
-    }
+    var subfolders: [Subfolder] = []
+    var songs: [Track] = []
 
-    nonisolated func searchTemplate(
-        _ searchTemplate: CPSearchTemplate,
-        selectedResult item: CPListItem,
-        completionHandler: @escaping () -> Void
-    ) {
-        Task { @MainActor in
-            if let id = item.userInfo as? UUID,
-               let track = AppModel.shared.allTracks.first(where: { $0.id == id }) {
-                AppModel.shared.playSongInItsFolder(track)
-                scene?.showNowPlaying(completionHandler)
+    /// - Parameters:
+    ///   - tracks: songs from one added folder, all at or below `path`.
+    ///   - path: a folder path relative to the added folder ("" for its top).
+    init(tracks: [Track], path: String) {
+        let prefix = path.isEmpty ? "" : path + "/"
+        var children: [String: [Track]] = [:]
+        for track in tracks {
+            guard track.relativePath.hasPrefix(prefix) else { continue }
+            let rest = String(track.relativePath.dropFirst(prefix.count))
+            if let slash = rest.firstIndex(of: "/") {
+                children[String(rest[..<slash]), default: []].append(track)
             } else {
-                // Handler on the list item may already have started playback.
-                scene?.showNowPlaying(completionHandler)
+                songs.append(track)
             }
         }
+        subfolders = children
+            .map { Subfolder(name: $0.key, path: prefix + $0.key, tracks: $0.value) }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 }
 
