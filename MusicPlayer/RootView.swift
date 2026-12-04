@@ -24,41 +24,71 @@ enum AppAppearance: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Sets the appearance on every app window (so sheets, alerts and menus follow) or,
-    /// on the Mac, on the whole app, including the menu bar panel. CarPlay is left alone.
-    @MainActor
-    func apply() {
-        #if os(iOS)
-        let style: UIUserInterfaceStyle = switch self {
+    #if os(iOS)
+    var interfaceStyle: UIUserInterfaceStyle {
+        switch self {
         case .system: .unspecified
         case .light: .light
         case .dark: .dark
         }
-        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
-            for window in scene.windows {
-                window.overrideUserInterfaceStyle = style
-            }
-        }
-        #elseif os(macOS)
+    }
+    #elseif os(macOS)
+    /// On the Mac the whole app follows, the menu bar panel included.
+    @MainActor
+    func apply() {
         NSApp.appearance = switch self {
         case .system: nil
         case .light: NSAppearance(named: .aqua)
         case .dark: NSAppearance(named: .darkAqua)
         }
-        #endif
     }
+    #endif
 }
 
-/// Applies the saved appearance when a window appears and whenever it changes.
+/// Applies the saved appearance at launch and whenever it changes. On iPhone and iPad it is
+/// set on the view's window, so sheets, alerts and menus follow; CarPlay is left alone.
 struct AppearanceApplier: ViewModifier {
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
 
     func body(content: Content) -> some View {
+        #if os(iOS)
+        content.background(WindowStyleSetter(style: appearance.interfaceStyle))
+        #else
         content
             .onAppear { appearance.apply() }
             .onChange(of: appearance) { _, value in value.apply() }
+        #endif
     }
 }
+
+#if os(iOS)
+/// Sets `overrideUserInterfaceStyle` on the window it is placed in, as soon as it joins one.
+private struct WindowStyleSetter: UIViewRepresentable {
+    var style: UIUserInterfaceStyle
+
+    func makeUIView(context: Context) -> StyleView {
+        let view = StyleView()
+        view.isUserInteractionEnabled = false
+        view.style = style
+        return view
+    }
+
+    func updateUIView(_ view: StyleView, context: Context) {
+        view.style = style
+    }
+
+    final class StyleView: UIView {
+        var style: UIUserInterfaceStyle = .unspecified {
+            didSet { window?.overrideUserInterfaceStyle = style }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            window?.overrideUserInterfaceStyle = style
+        }
+    }
+}
+#endif
 
 /// A picker for the app's appearance (System, Light, Dark).
 struct AppearancePicker: View {
@@ -284,7 +314,6 @@ struct RootView: View {
             .tabItem { Label("Settings", systemImage: "gearshape") }
             .tag(AppTab.settings)
         }
-        .modifier(TabBarMiniPlayer { showPlayer = true })
         .onChange(of: hasOnPhoneSongs) { _, has in
             if !has, selectedTab == .onPhone {
                 selectedTab = .library
@@ -854,71 +883,48 @@ private struct SettingsView: View {
     }
 }
 
-/// iOS 26.1+: the mini player lives in the tab bar's accessory slot, and the tab bar
-/// shrinks while scrolling down. Earlier versions use `MiniPlayerInset` on each tab.
-private struct TabBarMiniPlayer: ViewModifier {
-    @EnvironmentObject private var app: AppModel
-    var openPlayer: () -> Void
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26.1, *) {
-            content
-                .tabViewBottomAccessory(isEnabled: app.player.currentTrack != nil) {
-                    AccessoryMiniPlayer(openPlayer: openPlayer)
-                }
-                .tabBarMinimizeBehavior(.onScrollDown)
-        } else {
-            content
-        }
-    }
-}
-
-/// Before iOS 26.1: a floating mini player card above the tab bar, added to each tab.
+/// The mini player floats just above the tab bar on every tab, at the tab bar's height.
+/// (The iOS 26 tab bar accessory has a fixed, shorter height, so it is not used.)
 private struct MiniPlayerInset: ViewModifier {
     @EnvironmentObject private var app: AppModel
     var openPlayer: () -> Void
 
     func body(content: Content) -> some View {
-        if #available(iOS 26.1, *) {
-            content
-        } else {
-            content.safeAreaInset(edge: .bottom, spacing: 0) {
-                if app.player.currentTrack != nil {
-                    CompactMiniPlayer(floating: true, openPlayer: openPlayer)
-                        .padding(.horizontal, 10)
-                        .padding(.bottom, 6)
-                }
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if app.player.currentTrack != nil {
+                CompactMiniPlayer(openPlayer: openPlayer)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 8)
             }
         }
     }
 }
 
-/// One-row player for the iPhone tab bar: artwork, title and artist, play/pause and next.
-/// Tap or swipe up to open Now Playing. When the iOS 26 tab bar is collapsed, the
-/// accessory is narrow, so the artist line and the Next button are left out.
+/// One-row player above the iPhone tab bar: artwork, title and artist, play/pause and next.
+/// Same height and capsule shape as the tab bar. Tap or swipe up to open Now Playing.
 private struct CompactMiniPlayer: View {
     @EnvironmentObject private var app: AppModel
     @Environment(\.colorScheme) private var colorScheme
-    var floating: Bool
-    var isCollapsed = false
     var openPlayer: () -> Void
+
+    /// The height of the iOS 26 floating tab bar.
+    private let height: CGFloat = 62
 
     var body: some View {
         if let track = app.player.currentTrack {
             HStack(spacing: 10) {
                 Button(action: openPlayer) {
                     HStack(spacing: 10) {
-                        ArtworkView(track: track, side: floating ? 40 : 32)
-                        VStack(alignment: .leading, spacing: 0) {
+                        ArtworkView(track: track, side: 44)
+                            .clipShape(Circle())
+                        VStack(alignment: .leading, spacing: 1) {
                             Text(track.title)
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
-                            if !isCollapsed {
-                                Text(track.artist)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
+                            Text(track.artist)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                         Spacer(minLength: 0)
                     }
@@ -932,43 +938,33 @@ private struct CompactMiniPlayer: View {
                     app.player.toggle()
                 } label: {
                     Image(systemName: app.player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.title3)
+                        .font(.title2)
                         .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(app.player.isPlaying ? "Pause" : "Play")
 
-                if !isCollapsed {
-                    Button {
-                        app.player.next()
-                    } label: {
-                        Image(systemName: "forward.fill")
-                            .font(.title3)
-                            .frame(width: 40, height: 40)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Next")
+                Button {
+                    app.player.next()
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.title3)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Next")
             }
-            .padding(.leading, floating ? 8 : 10)
-            .padding(.trailing, floating ? 6 : 8)
-            .padding(.vertical, floating ? 8 : 0)
-            .background {
-                if floating {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(.regularMaterial)
-                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.5 : 0.15), radius: 12, y: 4)
-                }
-            }
+            .padding(.leading, 9)
+            .padding(.trailing, 12)
+            .frame(height: height)
+            .modifier(CapsuleGlass(shadowOpacity: colorScheme == .dark ? 0.5 : 0.12))
             .overlay(alignment: .bottom) {
-                if floating {
-                    ProgressLine()
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 2)
-                }
+                ProgressLine()
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 3)
             }
             .gesture(
                 DragGesture(minimumDistance: 20)
@@ -978,17 +974,22 @@ private struct CompactMiniPlayer: View {
             )
         }
     }
-
 }
 
-/// The mini player in the iOS 26 tab bar accessory; compact while the tab bar is collapsed.
-@available(iOS 26.0, *)
-private struct AccessoryMiniPlayer: View {
-    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
-    var openPlayer: () -> Void
+/// Liquid Glass capsule on iOS 26, like the tab bar; a material capsule before that.
+private struct CapsuleGlass: ViewModifier {
+    var shadowOpacity: Double
 
-    var body: some View {
-        CompactMiniPlayer(floating: false, isCollapsed: placement == .inline, openPlayer: openPlayer)
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            content.background {
+                Capsule()
+                    .fill(.regularMaterial)
+                    .shadow(color: .black.opacity(shadowOpacity), radius: 12, y: 4)
+            }
+        }
     }
 }
 
