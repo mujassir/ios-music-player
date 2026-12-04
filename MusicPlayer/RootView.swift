@@ -28,7 +28,19 @@ struct RootView: View {
     @StateObject private var updates = UpdateChecker.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var showWhatsNew = false
+    /// iPhone only: the selected bottom tab and the Library tab's pushed folders.
+    @State private var selectedTab: AppTab = .library
+    @State private var libraryPath: [String] = []
     #endif
+
+    /// iPhone uses a bottom tab bar; iPad and Mac keep the split view.
+    private var usesTabs: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
 
     private var libraryIsEmpty: Bool {
         app.library.folders.isEmpty
@@ -48,13 +60,40 @@ struct RootView: View {
                             await app.mediaLibrary.requestAccessAndLoad()
                             if app.mediaLibrary.isEnabled {
                                 selectedSidebarID = SidebarSpecial.onThisPhone.rawValue
+                                #if os(iOS)
+                                selectedTab = .onPhone
+                                #endif
                             }
                         }
                     }
                 )
             } else {
-                libraryShell
+                mainContent
+                    .onAppear {
+                        guard !didOpenRestoredFolder else { return }
+                        didOpenRestoredFolder = true
+                        if let track = app.player.currentTrack {
+                            showFolder(for: track)
+                        }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .musicPlayerFocusSearch)) { _ in
+                        focusSearch()
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .musicPlayerShowNowPlaying)) { _ in
+                        showPlayer = true
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .musicPlayerRevealTrack)) { note in
+                        guard let id = note.object as? UUID,
+                              let track = app.allTracks.first(where: { $0.id == id }) else { return }
+                        showFolder(for: track)
+                    }
             }
+        }
+        .alert("Reset your library?", isPresented: $showResetConfirmation) {
+            Button("Reset", role: .destructive, action: resetLibrary)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All folders and songs are removed from Cassette. Your music files are not deleted. You can add folders again at any time.")
         }
         .sheet(isPresented: $showPlayer) {
             NowPlayingView()
@@ -120,25 +159,123 @@ struct RootView: View {
             }
         }
         .ignoresSafeArea(edges: .bottom)
-        .onAppear {
-            guard !didOpenRestoredFolder else { return }
-            didOpenRestoredFolder = true
-            if let track = app.player.currentTrack {
-                showFolder(for: track)
+    }
+
+    @ViewBuilder
+    private var mainContent: some View {
+        #if os(iOS)
+        if usesTabs {
+            phoneTabs
+        } else {
+            libraryShell
+        }
+        #else
+        libraryShell
+        #endif
+    }
+
+    #if os(iOS)
+    private var phoneTabs: some View {
+        TabView(selection: $selectedTab) {
+            NavigationStack(path: $libraryPath) {
+                libraryTabRoot
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .musicPlayerFocusSearch)) { _ in
-            focusSearch()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .musicPlayerShowNowPlaying)) { _ in
-            showPlayer = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .musicPlayerRevealTrack)) { note in
-            guard let id = note.object as? UUID,
-                  let track = app.allTracks.first(where: { $0.id == id }) else { return }
-            showFolder(for: track)
+            .modifier(MiniPlayerInset { showPlayer = true })
+            .tabItem { Label("Library", systemImage: "folder") }
+            .tag(AppTab.library)
+
+            NavigationStack {
+                FavoritesList(focusTrackID: focusedTrackID)
+            }
+            .modifier(MiniPlayerInset { showPlayer = true })
+            .tabItem { Label("Favorites", systemImage: "heart") }
+            .tag(AppTab.favorites)
+
+            NavigationStack {
+                MediaLibraryList(focusTrackID: focusedTrackID)
+            }
+            .modifier(MiniPlayerInset { showPlayer = true })
+            .tabItem { Label("On iPhone", systemImage: "iphone") }
+            .tag(AppTab.onPhone)
+
+            NavigationStack {
+                SettingsView(
+                    updates: updates,
+                    chooseFolder: chooseFolder,
+                    showReset: { showResetConfirmation = true },
+                    showWhatsNew: { showWhatsNew = true }
+                )
+            }
+            .modifier(MiniPlayerInset { showPlayer = true })
+            .tabItem { Label("Settings", systemImage: "gearshape") }
+            .tag(AppTab.settings)
         }
     }
+
+    /// The Library tab's first screen: every folder with songs; tap one to see its songs.
+    private var libraryTabRoot: some View {
+        List {
+            if sidebarFolders.isEmpty {
+                ContentUnavailableView {
+                    Label("No folders yet", systemImage: "folder")
+                } description: {
+                    Text(app.library.isScanning ? app.library.statusMessage : "Add a folder of music to see it here.")
+                } actions: {
+                    Button("Add Folder", action: chooseFolder)
+                }
+            } else {
+                ForEach(sidebarFolders) { item in
+                    NavigationLink(value: item.id) {
+                        sidebarFolderRow(item)
+                    }
+                }
+            }
+            if app.library.isScanning, !app.library.statusMessage.isEmpty, !sidebarFolders.isEmpty {
+                Text(app.library.statusMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Library")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(action: chooseFolder) {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("Add Folder")
+            }
+        }
+        .searchable(text: $query, isPresented: $searchPresented, placement: .navigationBarDrawer(displayMode: .always), prompt: "Songs, artists, albums")
+        .searchSuggestions {
+            searchSuggestionItems
+        }
+        .navigationDestination(for: String.self) { id in
+            if let item = sidebarFolders.first(where: { $0.id == id }) {
+                FolderContents(folder: item.libraryFolder, relativePath: item.path, query: "", focusTrackID: focusedTrackID, songsOnly: true) { _ in }
+            } else {
+                ContentUnavailableView("Folder not found", systemImage: "folder")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var searchSuggestionItems: some View {
+        if isSearching && matchingSongs.isEmpty {
+            Text("No track found")
+                .foregroundStyle(.secondary)
+        } else if isSearching {
+            ForEach(matchingSongs) { track in
+                Button {
+                    playFromSearch(track)
+                } label: {
+                    Text(highlighted(track.title))
+                        .foregroundStyle(Color.primary)
+                }
+                .tint(.primary)
+            }
+        }
+    }
+    #endif
 
     private var folderBrowser: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -222,20 +359,7 @@ struct RootView: View {
             #if os(iOS)
             .searchable(text: $query, isPresented: $searchPresented, placement: .navigationBarDrawer(displayMode: .always), prompt: "Songs, artists, albums")
             .searchSuggestions {
-                if isSearching && matchingSongs.isEmpty {
-                    Text("No track found")
-                        .foregroundStyle(.secondary)
-                } else if isSearching {
-                    ForEach(matchingSongs) { track in
-                        Button {
-                            playFromSearch(track)
-                        } label: {
-                            Text(highlighted(track.title))
-                                .foregroundStyle(Color.primary)
-                        }
-                        .tint(.primary)
-                    }
-                }
+                searchSuggestionItems
             }
             .onChange(of: searchPresented) { _, presented in
                 guard !presented, let previous = sidebarBeforeSearch else { return }
@@ -285,12 +409,6 @@ struct RootView: View {
         #if os(macOS)
         .toolbarBackground(.visible, for: .windowToolbar)
         #endif
-        .alert("Reset your library?", isPresented: $showResetConfirmation) {
-            Button("Reset", role: .destructive, action: resetLibrary)
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("All folders and songs are removed from Cassette. Your music files are not deleted. You can add folders again at any time.")
-        }
     }
 
     private func resetLibrary() {
@@ -299,6 +417,10 @@ struct RootView: View {
         focusedTrackID = nil
         query = ""
         searchPresented = false
+        #if os(iOS)
+        libraryPath = []
+        selectedTab = .library
+        #endif
     }
 
     private func playFromSearch(_ track: Track) {
@@ -313,6 +435,21 @@ struct RootView: View {
 
     private func showFolder(for track: Track) {
         focusedTrackID = track.id
+        #if os(iOS)
+        if usesTabs {
+            if track.isMediaLibraryItem {
+                selectedTab = .onPhone
+                return
+            }
+            if app.favorites.contains(track), selectedTab == .favorites {
+                return
+            }
+            let parent = (track.relativePath as NSString).deletingLastPathComponent
+            selectedTab = .library
+            libraryPath = [SidebarFolder.id(folderID: track.folderID, path: parent)]
+            return
+        }
+        #endif
         if track.isMediaLibraryItem {
             selectedSidebarID = SidebarSpecial.onThisPhone.rawValue
             return
@@ -471,6 +608,15 @@ struct RootView: View {
 
     private func focusSearch() {
         #if os(iOS)
+        if usesTabs {
+            selectedTab = .library
+            libraryPath = []
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                searchPresented = true
+                activateSearchField()
+            }
+            return
+        }
         if sizeClass == .compact {
             if sidebarBeforeSearch == nil {
                 sidebarBeforeSearch = selectedSidebarID
@@ -518,6 +664,194 @@ struct RootView: View {
         #endif
     }
 }
+
+#if os(iOS)
+private enum AppTab: Hashable {
+    case library, favorites, onPhone, settings
+}
+
+/// Settings tab (iPhone): the folder and library actions that sit under the sidebar on iPad.
+private struct SettingsView: View {
+    @EnvironmentObject private var app: AppModel
+    @ObservedObject var updates: UpdateChecker
+    var chooseFolder: () -> Void
+    var showReset: () -> Void
+    var showWhatsNew: () -> Void
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(app.library.folders) { folder in
+                    Label(folder.name, systemImage: "folder")
+                }
+                .onDelete { offsets in
+                    let folders = offsets.map { app.library.folders[$0] }
+                    folders.forEach(app.library.remove)
+                }
+                Button(action: chooseFolder) {
+                    Label("Add Folder", systemImage: "folder.badge.plus")
+                }
+                Button {
+                    app.library.rescanAll()
+                } label: {
+                    Label("Rescan", systemImage: "arrow.clockwise")
+                }
+                .disabled(app.library.isScanning || app.library.folders.isEmpty)
+            } header: {
+                Text("Music Folders")
+            } footer: {
+                if !app.library.statusMessage.isEmpty {
+                    Text(app.library.statusMessage)
+                } else if !app.library.folders.isEmpty {
+                    Text("Swipe left on a folder to remove it from Cassette. Your files are not deleted.")
+                }
+            }
+
+            Section {
+                Button {
+                    Task { await app.mediaLibrary.requestAccessAndLoad() }
+                } label: {
+                    Label(
+                        app.mediaLibrary.isEnabled ? "Refresh On This iPhone" : "Use Songs on This iPhone",
+                        systemImage: "music.note.house"
+                    )
+                }
+            } header: {
+                Text("Music App")
+            } footer: {
+                if !app.mediaLibrary.statusMessage.isEmpty {
+                    Text(app.mediaLibrary.statusMessage)
+                }
+            }
+
+            Section("Library") {
+                Button(role: .destructive, action: showReset) {
+                    Label("Reset Library", systemImage: "arrow.counterclockwise.circle")
+                }
+            }
+
+            Section("About") {
+                LabeledContent("Version", value: versionText)
+                if !WhatsNew.currentFeatures.isEmpty {
+                    Button(action: showWhatsNew) {
+                        Label("What\u{2019}s New", systemImage: "sparkles")
+                    }
+                }
+                if let version = updates.availableVersion {
+                    Button {
+                        updates.openAppStore()
+                    } label: {
+                        Label("Update to \(version)", systemImage: "arrow.down.circle")
+                    }
+                }
+                if let url = URL(string: "https://mujassir.com/cassette/privacy") {
+                    Link(destination: url) {
+                        Label("Privacy Policy", systemImage: "hand.raised")
+                    }
+                }
+            }
+        }
+        .navigationTitle("Settings")
+    }
+
+    private var versionText: String {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        return build.isEmpty ? WhatsNew.currentVersion : "\(WhatsNew.currentVersion) (\(build))"
+    }
+}
+
+/// Puts the one-row mini player above the tab bar while a song is loaded.
+private struct MiniPlayerInset: ViewModifier {
+    @EnvironmentObject private var app: AppModel
+    var openPlayer: () -> Void
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if app.player.currentTrack != nil {
+                CompactMiniPlayer(openPlayer: openPlayer)
+            }
+        }
+    }
+}
+
+/// One-row player for the iPhone tab bar: artwork, title, play/pause and next.
+/// Tapping the row opens Now Playing.
+private struct CompactMiniPlayer: View {
+    @EnvironmentObject private var app: AppModel
+    var openPlayer: () -> Void
+
+    var body: some View {
+        if let track = app.player.currentTrack {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Button(action: openPlayer) {
+                        HStack(spacing: 12) {
+                            ArtworkView(track: track, side: 40)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(track.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Text(track.artist)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Now Playing: \(track.title)")
+                    .accessibilityHint("Opens the player")
+
+                    Button {
+                        app.player.toggle()
+                    } label: {
+                        Image(systemName: app.player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.title2)
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(app.player.isPlaying ? "Pause" : "Play")
+
+                    Button {
+                        app.player.next()
+                    } label: {
+                        Image(systemName: "forward.fill")
+                            .font(.title3)
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Next")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                ProgressLine()
+            }
+            .background(.bar)
+            .overlay(alignment: .top) {
+                Divider()
+            }
+        }
+    }
+}
+
+/// A thin, non-interactive playback progress line under the compact mini player.
+private struct ProgressLine: View {
+    @EnvironmentObject private var app: AppModel
+
+    var body: some View {
+        GeometryReader { geo in
+            let fraction = app.player.duration > 0 ? min(max(app.player.currentTime / app.player.duration, 0), 1) : 0
+            Rectangle()
+                .fill(Color.accentColor)
+                .frame(width: geo.size.width * fraction)
+        }
+        .frame(height: 2)
+        .accessibilityHidden(true)
+    }
+}
+#endif
 
 private enum SidebarSpecial: String {
     case favorites = "__favorites__"

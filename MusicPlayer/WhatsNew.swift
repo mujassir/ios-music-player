@@ -15,6 +15,11 @@ enum WhatsNew {
     static let releases: [String: [Feature]] = [
         "1.3.0": [
             Feature(
+                symbol: "square.grid.2x2",
+                title: "New tab bar",
+                detail: "Library, Favorites, On iPhone and Settings each have their own tab."
+            ),
+            Feature(
                 symbol: "heart.fill",
                 title: "Favorites",
                 detail: "Tap the heart on any song, then play all your favorites in one place."

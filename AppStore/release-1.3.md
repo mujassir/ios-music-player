@@ -4,6 +4,8 @@
 
 ---
 
+New tab bar on iPhone: Library, Favorites, On iPhone and Settings each have their own place.
+
 CarPlay: browse the folders inside your music folder, play your Favorites, or say "Hey Siri, play Jazz in Cassette".
 
 Favorites: tap the heart on any song, then play all your favorites from the library.
