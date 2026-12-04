@@ -154,6 +154,8 @@ struct RootView: View {
     @State private var query = ""
     @State private var searchPresented = false
     @State private var selectedSearchIndex = 0
+    @State private var recentSearches: [String] =
+        UserDefaults.standard.stringArray(forKey: "MusicPlayer.RecentSearches") ?? []
     #if os(macOS)
     @StateObject private var searchKeys = LibrarySearchKeys()
     #endif
@@ -468,6 +470,7 @@ struct RootView: View {
         .searchSuggestions {
             searchSuggestionItems
         }
+        .onSubmit(of: .search) { rememberSearch() }
         .navigationDestination(for: String.self) { id in
             if let item = sidebarFolders.first(where: { $0.id == id }) {
                 FolderContents(folder: item.libraryFolder, relativePath: item.path, query: "", focusTrackID: focusedTrackID, songsOnly: true) { _ in }
@@ -479,7 +482,56 @@ struct RootView: View {
 
     @ViewBuilder
     private var searchSuggestionItems: some View {
-        if isSearching && matchingSongs.isEmpty {
+        if !isSearching {
+            // Before typing: songs played lately, then searches made lately.
+            let recentSongs = Array(app.recentlyPlayedTracks.prefix(5))
+            if !recentSongs.isEmpty {
+                Section("Recently Played") {
+                    ForEach(recentSongs) { track in
+                        Button {
+                            playFromSearch(track)
+                        } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(track.title)
+                                        .foregroundStyle(Color.primary)
+                                    if !track.artist.isEmpty {
+                                        Text(track.artist)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            } icon: {
+                                Image(systemName: "clock.arrow.circlepath")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .tint(.primary)
+                    }
+                }
+            }
+            if !recentSearches.isEmpty {
+                Section("Recent Searches") {
+                    ForEach(recentSearches, id: \.self) { text in
+                        Button {
+                            query = text
+                        } label: {
+                            Label {
+                                Text(text).foregroundStyle(Color.primary)
+                            } icon: {
+                                Image(systemName: "magnifyingglass")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .tint(.primary)
+                    }
+                    Button("Clear Recent Searches", role: .destructive) {
+                        recentSearches = []
+                        UserDefaults.standard.removeObject(forKey: Self.recentSearchesKey)
+                    }
+                }
+            }
+        } else if isSearching && matchingSongs.isEmpty {
             Text("No track found")
                 .foregroundStyle(.secondary)
         } else if isSearching {
@@ -582,6 +634,7 @@ struct RootView: View {
             .searchSuggestions {
                 searchSuggestionItems
             }
+            .onSubmit(of: .search) { rememberSearch() }
             .onChange(of: searchPresented) { _, presented in
                 guard !presented, let previous = sidebarBeforeSearch else { return }
                 sidebarBeforeSearch = nil
@@ -644,7 +697,20 @@ struct RootView: View {
         #endif
     }
 
+    private static let recentSearchesKey = "MusicPlayer.RecentSearches"
+
+    /// Keeps what was typed when a result is played, newest first, up to 8.
+    private func rememberSearch() {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        var list = recentSearches.filter { $0.caseInsensitiveCompare(text) != .orderedSame }
+        list.insert(text, at: 0)
+        recentSearches = Array(list.prefix(8))
+        UserDefaults.standard.set(recentSearches, forKey: Self.recentSearchesKey)
+    }
+
     private func playFromSearch(_ track: Track) {
+        rememberSearch()
         #if os(iOS)
         sidebarBeforeSearch = nil
         #endif

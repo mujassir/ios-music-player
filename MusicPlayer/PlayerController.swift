@@ -605,6 +605,22 @@ final class PlayerController: ObservableObject {
         }
     }
 
+    // MARK: - Recently played
+
+    private static let recentlyPlayedKey = "MusicPlayer.RecentlyPlayed"
+    private static let recentlyPlayedLimit = 10
+
+    /// Songs started most recently, newest first (stable keys, so they survive rescans).
+    @Published private(set) var recentlyPlayedKeys: [String] =
+        UserDefaults.standard.stringArray(forKey: PlayerController.recentlyPlayedKey) ?? []
+
+    private func remember(_ track: Track) {
+        var keys = recentlyPlayedKeys.filter { $0 != track.stableKey }
+        keys.insert(track.stableKey, at: 0)
+        recentlyPlayedKeys = Array(keys.prefix(Self.recentlyPlayedLimit))
+        UserDefaults.standard.set(recentlyPlayedKeys, forKey: Self.recentlyPlayedKey)
+    }
+
     private func load(index: Int, autoplay: Bool, time: TimeInterval) {
         guard queue.indices.contains(index) else { return }
         let track = queue[index]
@@ -637,6 +653,7 @@ final class PlayerController: ObservableObject {
             player.seek(to: CMTime(seconds: time, preferredTimescale: 600))
         }
         if autoplay {
+            remember(track)
             configureSession()
             player.rate = effectiveRate
         } else {
