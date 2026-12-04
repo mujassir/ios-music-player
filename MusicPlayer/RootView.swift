@@ -369,9 +369,7 @@ struct RootView: View {
             if !keyboardVisible {
                 PhoneBottomBar(
                     selection: $selectedTab,
-                    tabs: visibleTabs,
-                    showsMiniPlayer: hasCurrentTrack && selectedTab != .nowPlaying,
-                    openPlayer: openPlayer
+                    tabs: visibleTabs
                 )
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -1031,34 +1029,24 @@ private struct AboveBottomBar: ViewModifier {
     }
 }
 
-/// iPhone bottom bar: one glass panel holding the mini player (when it is useful) above the
-/// tab buttons. The mini player shows while a song is loaded and you are not on Now Playing.
+/// iPhone bottom bar: the tab buttons in one glass panel. Now Playing is its own tab.
 private struct PhoneBottomBar: View {
     @EnvironmentObject private var app: AppModel
     @Environment(\.colorScheme) private var colorScheme
     @Binding var selection: AppTab
     var tabs: [AppTab]
-    var showsMiniPlayer: Bool
-    var openPlayer: () -> Void
     @Namespace private var selectionPill
 
     var body: some View {
-        VStack(spacing: 0) {
-            if showsMiniPlayer {
-                MiniPlayerRow(openPlayer: openPlayer)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+        HStack(spacing: 0) {
+            ForEach(tabs, id: \.self) { tab in
+                tabButton(tab)
             }
-            HStack(spacing: 0) {
-                ForEach(tabs, id: \.self) { tab in
-                    tabButton(tab)
-                }
-            }
-            .padding(4)
         }
+        .padding(4)
         .modifier(BarGlass(cornerRadius: 30, shadowOpacity: colorScheme == .dark ? 0.5 : 0.12))
         .padding(.horizontal, 20)
         .padding(.bottom, 2)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: showsMiniPlayer)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: tabs)
     }
 
@@ -1093,78 +1081,6 @@ private struct PhoneBottomBar: View {
     }
 }
 
-/// The mini player row in the bottom bar: artwork, title and artist, play/pause and next.
-/// Tap or swipe up to open Now Playing.
-private struct MiniPlayerRow: View {
-    @EnvironmentObject private var app: AppModel
-    var openPlayer: () -> Void
-
-    var body: some View {
-        if let track = app.player.currentTrack {
-            HStack(spacing: 10) {
-                Button(action: openPlayer) {
-                    HStack(spacing: 10) {
-                        ArtworkView(track: track, side: 40)
-                            .clipShape(Circle())
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(track.title)
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                            Text(track.artist)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Now Playing: \(track.title)")
-                .accessibilityHint("Opens the player")
-
-                Button {
-                    app.player.toggle()
-                } label: {
-                    Image(systemName: app.player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.title2)
-                        .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(app.player.isPlaying ? "Pause" : "Play")
-
-                Button {
-                    app.player.next()
-                } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.title3)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Next")
-            }
-            .padding(.leading, 12)
-            .padding(.trailing, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 6)
-            .overlay(alignment: .bottom) {
-                ProgressLine()
-                    .padding(.horizontal, 22)
-            }
-            .padding(.bottom, 4)
-            .gesture(
-                DragGesture(minimumDistance: 20)
-                    .onEnded { value in
-                        if value.translation.height < -30 { openPlayer() }
-                    }
-            )
-        }
-    }
-}
-
 /// Liquid Glass on iOS 26, like system bars; a material panel before that.
 private struct BarGlass: ViewModifier {
     var cornerRadius: CGFloat
@@ -1184,24 +1100,6 @@ private struct BarGlass: ViewModifier {
     }
 }
 
-/// A thin playback progress line along the bottom of the mini player.
-private struct ProgressLine: View {
-    @EnvironmentObject private var app: AppModel
-
-    var body: some View {
-        GeometryReader { geo in
-            let fraction = app.player.duration > 0 ? min(max(app.player.currentTime / app.player.duration, 0), 1) : 0
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.12))
-                Capsule()
-                    .fill(Color.primary.opacity(0.7))
-                    .frame(width: geo.size.width * fraction)
-            }
-        }
-        .frame(height: 2)
-        .accessibilityHidden(true)
-    }
-}
 #endif
 
 private enum SidebarSpecial: String {
