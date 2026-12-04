@@ -369,7 +369,8 @@ struct RootView: View {
             if !keyboardVisible {
                 PhoneBottomBar(
                     selection: $selectedTab,
-                    tabs: visibleTabs
+                    tabs: visibleTabs,
+                    onSearch: focusSearch
                 )
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -1035,16 +1036,31 @@ private struct PhoneBottomBar: View {
     @Environment(\.colorScheme) private var colorScheme
     @Binding var selection: AppTab
     var tabs: [AppTab]
+    var onSearch: () -> Void
     @Namespace private var selectionPill
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(tabs, id: \.self) { tab in
-                tabButton(tab)
+        HStack(spacing: 10) {
+            HStack(spacing: 0) {
+                ForEach(tabs, id: \.self) { tab in
+                    tabButton(tab)
+                }
             }
+            .padding(4)
+            .modifier(BarGlass(cornerRadius: 31, shadowOpacity: colorScheme == .dark ? 0.5 : 0.12))
+
+            // Search the whole library from any tab.
+            Button(action: onSearch) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: 62, height: 62)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .modifier(BarGlass(cornerRadius: 31, shadowOpacity: colorScheme == .dark ? 0.5 : 0.12))
+            .accessibilityLabel("Search")
         }
-        .padding(4)
-        .modifier(BarGlass(cornerRadius: 30, shadowOpacity: colorScheme == .dark ? 0.5 : 0.12))
         .padding(.horizontal, 20)
         .padding(.bottom, 2)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: tabs)
