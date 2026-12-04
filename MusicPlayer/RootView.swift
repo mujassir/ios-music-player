@@ -221,7 +221,7 @@ struct RootView: View {
                         focusSearch()
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .musicPlayerShowNowPlaying)) { _ in
-                        showPlayer = true
+                        openPlayer()
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .musicPlayerRevealTrack)) { note in
                         guard let id = note.object as? UUID,
@@ -318,17 +318,24 @@ struct RootView: View {
     #if os(iOS)
     private var phoneTabs: some View {
         TabView(selection: $selectedTab) {
+            // First tab: the full player, once a song is loaded.
+            if hasCurrentTrack {
+                NowPlayingView(showsCloseButton: false)
+                    .tabItem { Label("Now Playing", systemImage: "play.circle") }
+                    .tag(AppTab.nowPlaying)
+            }
+
             NavigationStack(path: $libraryPath) {
                 libraryTabRoot
             }
-            .modifier(MiniPlayerInset { showPlayer = true })
+            .modifier(MiniPlayerInset(openPlayer: openPlayer))
             .tabItem { Label("Library", systemImage: "folder") }
             .tag(AppTab.library)
 
             NavigationStack {
                 FavoritesList(focusTrackID: focusedTrackID)
             }
-            .modifier(MiniPlayerInset { showPlayer = true })
+            .modifier(MiniPlayerInset(openPlayer: openPlayer))
             .tabItem { Label("Favorites", systemImage: "heart") }
             .tag(AppTab.favorites)
 
@@ -338,7 +345,7 @@ struct RootView: View {
                 NavigationStack {
                     MediaLibraryList(focusTrackID: focusedTrackID)
                 }
-                .modifier(MiniPlayerInset { showPlayer = true })
+                .modifier(MiniPlayerInset(openPlayer: openPlayer))
                 .tabItem { Label("On iPhone", systemImage: "iphone") }
                 .tag(AppTab.onPhone)
             }
@@ -351,7 +358,7 @@ struct RootView: View {
                     showWhatsNew: { showWhatsNew = true }
                 )
             }
-            .modifier(MiniPlayerInset { showPlayer = true })
+            .modifier(MiniPlayerInset(openPlayer: openPlayer))
             .tabItem { Label("Settings", systemImage: "gearshape") }
             .tag(AppTab.settings)
         }
@@ -360,11 +367,36 @@ struct RootView: View {
                 selectedTab = .library
             }
         }
+        .onChange(of: hasCurrentTrack) { _, has in
+            if !has, selectedTab == .nowPlaying {
+                selectedTab = .library
+            }
+        }
     }
 
     private var hasOnPhoneSongs: Bool {
         !app.mediaLibrary.tracks.isEmpty
     }
+
+    private var hasCurrentTrack: Bool {
+        app.player.currentTrack != nil
+    }
+    #endif
+
+    /// iPhone: switch to the Now Playing tab. iPad and Mac: open the player sheet.
+    private func openPlayer() {
+        #if os(iOS)
+        if usesTabs {
+            if hasCurrentTrack {
+                selectedTab = .nowPlaying
+            }
+            return
+        }
+        #endif
+        showPlayer = true
+    }
+
+    #if os(iOS)
 
     /// The Library tab's first screen: every folder with songs; tap one to see its songs.
     private var libraryTabRoot: some View {
@@ -823,7 +855,7 @@ struct RootView: View {
 
 #if os(iOS)
 private enum AppTab: Hashable {
-    case library, favorites, onPhone, settings
+    case nowPlaying, library, favorites, onPhone, settings
 }
 
 /// Settings tab (iPhone): the folder and library actions that sit under the sidebar on iPad.
@@ -1768,6 +1800,8 @@ struct NowPlayingView: View {
     @EnvironmentObject private var app: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var showEqualizer = false
+    /// False when shown as the iPhone Now Playing tab rather than a sheet.
+    var showsCloseButton = true
 
     private let audiobookRates: [Float] = [0.8, 1, 1.25, 1.5, 1.75, 2]
 
@@ -1821,16 +1855,20 @@ struct NowPlayingView: View {
 
     private var topBar: some View {
         HStack {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.title3.weight(.semibold))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+            if showsCloseButton {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.title3.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+            } else {
+                Color.clear.frame(width: 44, height: 44)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close")
             Spacer()
             VStack(spacing: 1) {
                 Text(app.player.listeningMode == .audiobook ? "Audiobook" : "Now Playing")
