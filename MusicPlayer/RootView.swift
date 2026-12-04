@@ -1834,12 +1834,12 @@ struct NowPlayingView: View {
                     artwork(track, in: geo.size)
                     Spacer(minLength: 16)
                     titleRow(track)
-                    seekSection
+                    optionsRow
                         .padding(.top, 14)
+                    Spacer(minLength: 12)
+                    seekSection
                     transport
                         .padding(.top, 6)
-                    Spacer(minLength: 12)
-                    optionsRow
                 } else {
                     Spacer()
                     ContentUnavailableView("Nothing playing", systemImage: "music.note")
