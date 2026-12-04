@@ -1996,23 +1996,27 @@ struct NowPlayingView: View {
                 }
             }
 
-            Menu {
-                Picker("EQ", selection: Binding(
-                    get: { app.player.eqPreset },
-                    set: { app.player.eqPreset = $0 }
-                )) {
-                    ForEach(EQPreset.presets + [.custom]) { preset in
-                        Text(preset.title).tag(preset)
+            // On iPhone the equalizer lives in Settings; iPad and Mac have no Settings tab.
+            if !isPhone {
+                Menu {
+                    Picker("EQ", selection: Binding(
+                        get: { app.player.eqPreset },
+                        set: { app.player.eqPreset = $0 }
+                    )) {
+                        ForEach(EQPreset.presets + [.custom]) { preset in
+                            Text(preset.title).tag(preset)
+                        }
                     }
-                }
-                Divider()
-                Button {
-                    showEqualizer = true
+                    Divider()
+                    Button {
+                        showEqualizer = true
+                    } label: {
+                        Label("Edit Equalizer…", systemImage: "slider.vertical.3")
+                    }
                 } label: {
-                    Label("Edit Equalizer…", systemImage: "slider.vertical.3")
+                    option("slider.horizontal.3", app.player.eqPreset == .off ? "EQ" : app.player.eqPreset.title, active: app.player.eqPreset != .off)
                 }
-            } label: {
-                option("slider.horizontal.3", app.player.eqPreset == .off ? "EQ" : app.player.eqPreset.title, active: app.player.eqPreset != .off)
+
             }
 
             #if os(iOS)
@@ -2028,6 +2032,14 @@ struct NowPlayingView: View {
             #endif
         }
         .tint(.primary)
+    }
+
+    private var isPhone: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
     }
 
     private func option(_ symbol: String, _ title: String, active: Bool = false) -> some View {
