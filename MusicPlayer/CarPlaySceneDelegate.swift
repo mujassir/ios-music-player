@@ -197,12 +197,21 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     @MainActor
     private func favoritesSection() -> CPListSection {
-        tracksSection(AppModel.shared.favoriteTracks)
+        // Same order and queue as the phone's Favorites list (newest liked first), so
+        // next/previous step through Favorites rather than the song's folder.
+        let items = trackItems(AppModel.shared.favoriteTracks, limit: Self.maxItems, sorted: false) { track in
+            AppModel.shared.playFavorites(startingAt: track)
+        }
+        return section(items)
     }
 
     @MainActor
     func tracksSection(_ tracks: [Track]) -> CPListSection {
-        let items = trackItems(tracks, limit: Self.maxItems)
+        section(trackItems(tracks, limit: Self.maxItems))
+    }
+
+    @MainActor
+    private func section(_ items: [CPListItem]) -> CPListSection {
         if items.isEmpty {
             return CPListSection(items: [CPListItem(text: "Nothing here", detailText: nil)])
         }
@@ -210,14 +219,19 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     @MainActor
-    private func trackItems(_ tracks: [Track], limit: Int) -> [CPListItem] {
+    private func trackItems(
+        _ tracks: [Track],
+        limit: Int,
+        sorted: Bool = true,
+        play: @escaping @MainActor (Track) -> Void = { AppModel.shared.playSongInItsFolder($0) }
+    ) -> [CPListItem] {
         let app = AppModel.shared
-        let ordered = sortedSongs(tracks, by: app.songSort, order: app.songSortOrder)
+        let ordered = sorted ? sortedSongs(tracks, by: app.songSort, order: app.songSortOrder) : tracks
         return ordered.prefix(limit).map { track in
             let item = CPListItem(text: track.title, detailText: track.artist)
             item.handler = { [weak self] _, completion in
                 Task { @MainActor in
-                    AppModel.shared.playSongInItsFolder(track)
+                    play(track)
                     self?.showNowPlaying(completion)
                 }
             }
