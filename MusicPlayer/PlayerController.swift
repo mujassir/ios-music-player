@@ -400,9 +400,7 @@ final class PlayerController: ObservableObject {
     /// Next song (next chapter in audiobook mode). Skipping 30 s has its own button.
     func next() {
         guard !queue.isEmpty, let index = currentIndex else { return }
-        if listeningMode == .audiobook, index + 1 >= queue.count {
-            return  // last chapter: don't wrap round to the first
-        }
+        // The last song wraps round to the first.
         load(index: (index + 1) % queue.count, autoplay: true, time: 0)
     }
 
@@ -414,13 +412,8 @@ final class PlayerController: ObservableObject {
             return
         }
         guard let index = currentIndex, !queue.isEmpty else { return }
-        if index > 0 {
-            load(index: index - 1, autoplay: true, time: 0)
-        } else if repeatMode == .all {
-            load(index: queue.count - 1, autoplay: true, time: 0)
-        } else {
-            seek(to: 0)
-        }
+        // The first song wraps round to the last.
+        load(index: (index - 1 + queue.count) % queue.count, autoplay: true, time: 0)
     }
 
     func skipForward() {
