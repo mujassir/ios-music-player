@@ -483,7 +483,28 @@ struct RootView: View {
     @ViewBuilder
     private var searchSuggestionItems: some View {
         if !isSearching {
-            // Before typing: songs played lately, then searches made lately.
+            // Before typing: searches made lately, then songs played lately.
+            if !recentSearches.isEmpty {
+                Section("Recent Searches") {
+                    ForEach(recentSearches, id: \.self) { text in
+                        Button {
+                            query = text
+                        } label: {
+                            Label {
+                                Text(text).foregroundStyle(Color.primary)
+                            } icon: {
+                                Image(systemName: "magnifyingglass")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .tint(.primary)
+                    }
+                    Button("Clear Recent Searches", role: .destructive) {
+                        recentSearches = []
+                        UserDefaults.standard.removeObject(forKey: Self.recentSearchesKey)
+                    }
+                }
+            }
             let recentSongs = Array(app.recentlyPlayedTracks.prefix(5))
             if !recentSongs.isEmpty {
                 Section("Recently Played") {
@@ -507,27 +528,6 @@ struct RootView: View {
                             }
                         }
                         .tint(.primary)
-                    }
-                }
-            }
-            if !recentSearches.isEmpty {
-                Section("Recent Searches") {
-                    ForEach(recentSearches, id: \.self) { text in
-                        Button {
-                            query = text
-                        } label: {
-                            Label {
-                                Text(text).foregroundStyle(Color.primary)
-                            } icon: {
-                                Image(systemName: "magnifyingglass")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .tint(.primary)
-                    }
-                    Button("Clear Recent Searches", role: .destructive) {
-                        recentSearches = []
-                        UserDefaults.standard.removeObject(forKey: Self.recentSearchesKey)
                     }
                 }
             }
