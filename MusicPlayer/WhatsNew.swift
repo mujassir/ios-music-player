@@ -38,7 +38,16 @@ enum WhatsNew {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
-    static var currentFeatures: [Feature] { releases[currentVersion] ?? [] }
+    static var currentFeatures: [Feature] { releases[releaseKey(currentVersion)] ?? [] }
+
+    /// The `releases` key a version announces: its own entry, or else its `major.minor.0`
+    /// entry, so a patch (1.3.1) shows the 1.3.0 features once and not again after 1.3.0.
+    static func releaseKey(_ version: String) -> String {
+        if releases[version] != nil { return version }
+        let parts = version.split(separator: ".")
+        guard parts.count >= 2 else { return version }
+        return "\(parts[0]).\(parts[1]).0"
+    }
 
     /// Decides once per launch whether to show the sheet, and records the version.
     /// - Parameter existingUser: true when this device already used an earlier Cassette
@@ -47,7 +56,7 @@ enum WhatsNew {
     static func shouldShow(existingUser: Bool, defaults: UserDefaults = .standard) -> Bool {
         let current = currentVersion
         let lastSeen = defaults.string(forKey: lastSeenKey)
-        guard lastSeen != current else { return false }
+        guard lastSeen.map(releaseKey) != releaseKey(current) else { return false }
 
         let isUpdate = lastSeen != nil || existingUser
         guard isUpdate, !currentFeatures.isEmpty else {
