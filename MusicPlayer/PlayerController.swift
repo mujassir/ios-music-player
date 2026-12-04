@@ -30,13 +30,12 @@ enum EQPreset: String, Codable, CaseIterable, Identifiable {
     case bassBoost
     case trebleBoost
     case spokenWord
-    case flat
     case custom
 
     var id: String { rawValue }
 
     /// Built-in presets, shown before Custom.
-    static var presets: [EQPreset] { [.off, .flat, .bassBoost, .trebleBoost, .spokenWord] }
+    static var presets: [EQPreset] { [.off, .bassBoost, .trebleBoost, .spokenWord] }
 
     var title: String {
         switch self {
@@ -44,7 +43,6 @@ enum EQPreset: String, Codable, CaseIterable, Identifiable {
         case .bassBoost: return "Bass Boost"
         case .trebleBoost: return "Treble Boost"
         case .spokenWord: return "Spoken Word"
-        case .flat: return "Flat"
         case .custom: return "Custom"
         }
     }
@@ -52,7 +50,7 @@ enum EQPreset: String, Codable, CaseIterable, Identifiable {
     /// Gains in dB for each of `Equalizer.frequencies`. Custom uses the saved bands instead.
     var bandGains: [Float] {
         switch self {
-        case .off, .flat, .custom: return Array(repeating: 0, count: Equalizer.frequencies.count)
+        case .off, .custom: return Array(repeating: 0, count: Equalizer.frequencies.count)
         case .bassBoost: return [6, 5, 4, 2, 0.5, 0, 0, 0, 0, 0]
         case .trebleBoost: return [0, 0, 0, 0, 0, 0.5, 1.5, 3, 5, 6]
         case .spokenWord: return [-4, -3, -1.5, 0, 1.5, 3, 4, 3, 1, 0]
@@ -275,6 +273,7 @@ final class PlayerController: ObservableObject {
            gains.count == Equalizer.frequencies.count {
             customEQGains = gains
         }
+        // An unknown value (such as the removed "flat") falls back to Default.
         if let raw = UserDefaults.standard.string(forKey: Self.eqKey), let preset = EQPreset(rawValue: raw) {
             eqPreset = preset
         }
