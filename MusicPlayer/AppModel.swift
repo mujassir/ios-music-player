@@ -57,12 +57,6 @@ final class AppModel: ObservableObject {
         library.tracks + mediaLibrary.tracks
     }
 
-    /// Recently played songs that are still in the library, newest first.
-    var recentlyPlayedTracks: [Track] {
-        let byKey = Dictionary(allTracks.map { ($0.stableKey, $0) }, uniquingKeysWith: { first, _ in first })
-        return player.recentlyPlayedKeys.compactMap { byKey[$0] }
-    }
-
     var favoriteTracks: [Track] {
         favorites.resolvedTracks(from: allTracks)
     }

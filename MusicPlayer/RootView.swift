@@ -483,7 +483,7 @@ struct RootView: View {
     @ViewBuilder
     private var searchSuggestionItems: some View {
         if !isSearching {
-            // Before typing: searches made lately, then songs played lately.
+            // Before typing: searches made lately.
             if !recentSearches.isEmpty {
                 Section("Recent Searches") {
                     ForEach(recentSearches, id: \.self) { text in
@@ -502,32 +502,6 @@ struct RootView: View {
                     Button("Clear Recent Searches", role: .destructive) {
                         recentSearches = []
                         UserDefaults.standard.removeObject(forKey: Self.recentSearchesKey)
-                    }
-                }
-            }
-            let recentSongs = Array(app.recentlyPlayedTracks.prefix(5))
-            if !recentSongs.isEmpty {
-                Section("Recently Played") {
-                    ForEach(recentSongs) { track in
-                        Button {
-                            playFromSearch(track)
-                        } label: {
-                            Label {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(track.title)
-                                        .foregroundStyle(Color.primary)
-                                    if !track.artist.isEmpty {
-                                        Text(track.artist)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            } icon: {
-                                Image(systemName: "clock.arrow.circlepath")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .tint(.primary)
                     }
                 }
             }
