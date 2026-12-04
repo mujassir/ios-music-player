@@ -13,12 +13,29 @@ enum WhatsNew {
 
     /// Features to show per version. A version with no entry shows nothing.
     static let releases: [String: [Feature]] = [
-        "1.3.0": [
+        "1.4.0": [
             Feature(
                 symbol: "square.grid.2x2",
                 title: "New tab bar",
-                detail: "Library, Favorites, On iPhone and Settings each have their own tab."
+                detail: "Now Playing, Library, Favorites and Settings are one tap away, with search from anywhere."
             ),
+            Feature(
+                symbol: "slider.vertical.3",
+                title: "Equalizer",
+                detail: "Pick a preset or shape the sound yourself with 10 bands, in Settings."
+            ),
+            Feature(
+                symbol: "circle.lefthalf.filled",
+                title: "Light and Dark",
+                detail: "Choose System, Light or Dark in Settings."
+            ),
+            Feature(
+                symbol: "headphones",
+                title: "Audiobook mode",
+                detail: "Speed sits beside the mode, and your choice stays until you change it."
+            )
+        ],
+        "1.3.0": [
             Feature(
                 symbol: "heart.fill",
                 title: "Favorites",
