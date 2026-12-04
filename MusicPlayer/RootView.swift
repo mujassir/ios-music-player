@@ -1941,7 +1941,7 @@ struct NowPlayingView: View {
         }
     }
 
-    /// Listening mode, sleep timer, speed (audiobooks), EQ and, on iPhone, AirPlay.
+    /// Listening mode, speed (audiobooks, beside the mode), sleep timer, EQ (iPad and Mac) and AirPlay.
     private var optionsRow: some View {
         HStack(alignment: .top, spacing: 0) {
             Menu {
@@ -1957,6 +1957,21 @@ struct NowPlayingView: View {
                     app.player.listeningMode == .audiobook ? "headphones" : "music.note",
                     app.player.listeningMode.label
                 )
+            }
+
+            if app.player.listeningMode == .audiobook {
+                Menu {
+                    Picker("Speed", selection: Binding(
+                        get: { app.player.playbackRate },
+                        set: { app.player.setPlaybackRate($0) }
+                    )) {
+                        ForEach(audiobookRates, id: \.self) { rate in
+                            Text(rateLabel(rate)).tag(rate)
+                        }
+                    }
+                } label: {
+                    option("gauge.with.dots.needle.67percent", rateLabel(app.player.playbackRate), active: app.player.playbackRate != 1)
+                }
             }
 
             Menu {
@@ -1978,21 +1993,6 @@ struct NowPlayingView: View {
                     option("moon.zzz.fill", formatTime(remaining), active: true)
                 } else {
                     option("moon.zzz", "Sleep")
-                }
-            }
-
-            if app.player.listeningMode == .audiobook {
-                Menu {
-                    Picker("Speed", selection: Binding(
-                        get: { app.player.playbackRate },
-                        set: { app.player.setPlaybackRate($0) }
-                    )) {
-                        ForEach(audiobookRates, id: \.self) { rate in
-                            Text(rateLabel(rate)).tag(rate)
-                        }
-                    }
-                } label: {
-                    option("gauge.with.dots.needle.67percent", rateLabel(app.player.playbackRate), active: app.player.playbackRate != 1)
                 }
             }
 
@@ -2057,9 +2057,8 @@ struct NowPlayingView: View {
     }
 
     private func rateLabel(_ rate: Float) -> String {
-        if rate == 1 { return "1×" }
-        if rate == floor(rate) { return String(format: "%.0f×", rate) }
-        return String(format: "%.2g×", rate)
+        // %g keeps 1.25 and 1.75 exact and drops trailing zeros (1×, 0.8×, 2×).
+        String(format: "%g×", rate)
     }
 
     private func control(_ symbol: String, active: Bool = false, size: CGFloat, label: String, action: @escaping () -> Void) -> some View {
