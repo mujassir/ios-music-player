@@ -61,7 +61,9 @@ struct RootView: View {
                             if app.mediaLibrary.isEnabled {
                                 selectedSidebarID = SidebarSpecial.onThisPhone.rawValue
                                 #if os(iOS)
-                                selectedTab = .onPhone
+                                if !app.mediaLibrary.tracks.isEmpty {
+                                    selectedTab = .onPhone
+                                }
                                 #endif
                             }
                         }
@@ -191,12 +193,16 @@ struct RootView: View {
             .tabItem { Label("Favorites", systemImage: "heart") }
             .tag(AppTab.favorites)
 
-            NavigationStack {
-                MediaLibraryList(focusTrackID: focusedTrackID)
+            // Shown only once songs from the Music app have been added
+            // (Settings › Use Songs on This iPhone asks for access).
+            if hasOnPhoneSongs {
+                NavigationStack {
+                    MediaLibraryList(focusTrackID: focusedTrackID)
+                }
+                .modifier(MiniPlayerInset { showPlayer = true })
+                .tabItem { Label("On iPhone", systemImage: "iphone") }
+                .tag(AppTab.onPhone)
             }
-            .modifier(MiniPlayerInset { showPlayer = true })
-            .tabItem { Label("On iPhone", systemImage: "iphone") }
-            .tag(AppTab.onPhone)
 
             NavigationStack {
                 SettingsView(
@@ -210,6 +216,15 @@ struct RootView: View {
             .tabItem { Label("Settings", systemImage: "gearshape") }
             .tag(AppTab.settings)
         }
+        .onChange(of: hasOnPhoneSongs) { _, has in
+            if !has, selectedTab == .onPhone {
+                selectedTab = .library
+            }
+        }
+    }
+
+    private var hasOnPhoneSongs: Bool {
+        !app.mediaLibrary.tracks.isEmpty
     }
 
     /// The Library tab's first screen: every folder with songs; tap one to see its songs.
