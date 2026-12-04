@@ -18,6 +18,7 @@ struct MusicPlayerApp: App {
         WindowGroup(id: "library") {
             RootView()
                 .environmentObject(app)
+                .modifier(AppearanceApplier())
         }
         #if os(macOS)
         .defaultSize(width: 1100, height: 740)
@@ -49,6 +50,7 @@ struct MusicPlayerApp: App {
         MenuBarExtra {
             MenuBarPlayer()
                 .environmentObject(app)
+                .modifier(AppearanceApplier())
         } label: {
             DockWindowOpener()
         }

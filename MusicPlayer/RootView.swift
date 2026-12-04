@@ -1,11 +1,79 @@
 import SwiftUI
 
 #if os(iOS)
+import AVKit
 import UIKit
 import UniformTypeIdentifiers
 #elseif os(macOS)
 import AppKit
 #endif
+
+/// The app's colour scheme: follow the system, or always light or dark.
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    static let storageKey = "appearance"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    /// Sets the appearance on every app window (so sheets, alerts and menus follow) or,
+    /// on the Mac, on the whole app, including the menu bar panel. CarPlay is left alone.
+    @MainActor
+    func apply() {
+        #if os(iOS)
+        let style: UIUserInterfaceStyle = switch self {
+        case .system: .unspecified
+        case .light: .light
+        case .dark: .dark
+        }
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows {
+                window.overrideUserInterfaceStyle = style
+            }
+        }
+        #elseif os(macOS)
+        NSApp.appearance = switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+        #endif
+    }
+}
+
+/// Applies the saved appearance when a window appears and whenever it changes.
+struct AppearanceApplier: ViewModifier {
+    @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { appearance.apply() }
+            .onChange(of: appearance) { _, value in value.apply() }
+    }
+}
+
+/// A picker for the app's appearance (System, Light, Dark).
+struct AppearancePicker: View {
+    @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
+
+    var body: some View {
+        Picker(selection: $appearance) {
+            ForEach(AppAppearance.allCases) { option in
+                Text(option.title).tag(option)
+            }
+        } label: {
+            Label("Appearance", systemImage: "circle.lefthalf.filled")
+        }
+    }
+}
 
 struct RootView: View {
     @EnvironmentObject private var app: AppModel
@@ -216,6 +284,7 @@ struct RootView: View {
             .tabItem { Label("Settings", systemImage: "gearshape") }
             .tag(AppTab.settings)
         }
+        .modifier(TabBarMiniPlayer { showPlayer = true })
         .onChange(of: hasOnPhoneSongs) { _, has in
             if !has, selectedTab == .onPhone {
                 selectedTab = .library
@@ -347,6 +416,8 @@ struct RootView: View {
                     } label: {
                         Label("Reset", systemImage: "arrow.counterclockwise.circle")
                     }
+                    AppearancePicker()
+                        .pickerStyle(.menu)
                     #if os(iOS)
                     if let version = updates.availableVersion {
                         Button {
@@ -739,6 +810,14 @@ private struct SettingsView: View {
                 }
             }
 
+            Section {
+                AppearancePicker()
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+            } header: {
+                Text("Appearance")
+            }
+
             Section("Library") {
                 Button(role: .destructive, action: showReset) {
                     Label("Reset Library", systemImage: "arrow.counterclockwise.circle")
@@ -775,92 +854,157 @@ private struct SettingsView: View {
     }
 }
 
-/// Puts the one-row mini player above the tab bar while a song is loaded.
+/// iOS 26.1+: the mini player lives in the tab bar's accessory slot, and the tab bar
+/// shrinks while scrolling down. Earlier versions use `MiniPlayerInset` on each tab.
+private struct TabBarMiniPlayer: ViewModifier {
+    @EnvironmentObject private var app: AppModel
+    var openPlayer: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.1, *) {
+            content
+                .tabViewBottomAccessory(isEnabled: app.player.currentTrack != nil) {
+                    AccessoryMiniPlayer(openPlayer: openPlayer)
+                }
+                .tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            content
+        }
+    }
+}
+
+/// Before iOS 26.1: a floating mini player card above the tab bar, added to each tab.
 private struct MiniPlayerInset: ViewModifier {
     @EnvironmentObject private var app: AppModel
     var openPlayer: () -> Void
 
     func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if app.player.currentTrack != nil {
-                CompactMiniPlayer(openPlayer: openPlayer)
+        if #available(iOS 26.1, *) {
+            content
+        } else {
+            content.safeAreaInset(edge: .bottom, spacing: 0) {
+                if app.player.currentTrack != nil {
+                    CompactMiniPlayer(floating: true, openPlayer: openPlayer)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 6)
+                }
             }
         }
     }
 }
 
-/// One-row player for the iPhone tab bar: artwork, title, play/pause and next.
-/// Tapping the row opens Now Playing.
+/// One-row player for the iPhone tab bar: artwork, title and artist, play/pause and next.
+/// Tap or swipe up to open Now Playing. When the iOS 26 tab bar is collapsed, the
+/// accessory is narrow, so the artist line and the Next button are left out.
 private struct CompactMiniPlayer: View {
     @EnvironmentObject private var app: AppModel
+    @Environment(\.colorScheme) private var colorScheme
+    var floating: Bool
+    var isCollapsed = false
     var openPlayer: () -> Void
 
     var body: some View {
         if let track = app.player.currentTrack {
-            VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    Button(action: openPlayer) {
-                        HStack(spacing: 12) {
-                            ArtworkView(track: track, side: 40)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(track.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(1)
+            HStack(spacing: 10) {
+                Button(action: openPlayer) {
+                    HStack(spacing: 10) {
+                        ArtworkView(track: track, side: floating ? 40 : 32)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(track.title)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            if !isCollapsed {
                                 Text(track.artist)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
                             }
-                            Spacer(minLength: 0)
                         }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Now Playing: \(track.title)")
+                .accessibilityHint("Opens the player")
+
+                Button {
+                    app.player.toggle()
+                } label: {
+                    Image(systemName: app.player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 40, height: 40)
                         .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Now Playing: \(track.title)")
-                    .accessibilityHint("Opens the player")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(app.player.isPlaying ? "Pause" : "Play")
 
-                    Button {
-                        app.player.toggle()
-                    } label: {
-                        Image(systemName: app.player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title2)
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(app.player.isPlaying ? "Pause" : "Play")
-
+                if !isCollapsed {
                     Button {
                         app.player.next()
                     } label: {
                         Image(systemName: "forward.fill")
                             .font(.title3)
-                            .frame(width: 44, height: 44)
+                            .frame(width: 40, height: 40)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Next")
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                ProgressLine()
             }
-            .background(.bar)
-            .overlay(alignment: .top) {
-                Divider()
+            .padding(.leading, floating ? 8 : 10)
+            .padding(.trailing, floating ? 6 : 8)
+            .padding(.vertical, floating ? 8 : 0)
+            .background {
+                if floating {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(.regularMaterial)
+                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.5 : 0.15), radius: 12, y: 4)
+                }
             }
+            .overlay(alignment: .bottom) {
+                if floating {
+                    ProgressLine()
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 2)
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 20)
+                    .onEnded { value in
+                        if value.translation.height < -30 { openPlayer() }
+                    }
+            )
         }
+    }
+
+}
+
+/// The mini player in the iOS 26 tab bar accessory; compact while the tab bar is collapsed.
+@available(iOS 26.0, *)
+private struct AccessoryMiniPlayer: View {
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    var openPlayer: () -> Void
+
+    var body: some View {
+        CompactMiniPlayer(floating: false, isCollapsed: placement == .inline, openPlayer: openPlayer)
     }
 }
 
-/// A thin, non-interactive playback progress line under the compact mini player.
+/// A thin playback progress line along the bottom of the mini player.
 private struct ProgressLine: View {
     @EnvironmentObject private var app: AppModel
 
     var body: some View {
         GeometryReader { geo in
             let fraction = app.player.duration > 0 ? min(max(app.player.currentTime / app.player.duration, 0), 1) : 0
-            Rectangle()
-                .fill(Color.accentColor)
-                .frame(width: geo.size.width * fraction)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.12))
+                Capsule()
+                    .fill(Color.primary.opacity(0.7))
+                    .frame(width: geo.size.width * fraction)
+            }
         }
         .frame(height: 2)
         .accessibilityHidden(true)
@@ -1574,173 +1718,256 @@ struct NowPlayingView: View {
     private let audiobookRates: [Float] = [0.8, 1, 1.25, 1.5, 1.75, 2]
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 20) {
-                    if let track = app.player.currentTrack {
-                        ArtworkView(track: track, side: 280)
-                            .shadow(radius: 16, y: 8)
-                        VStack(spacing: 4) {
-                            Text(track.title)
-                                .font(.title2.bold())
-                                .multilineTextAlignment(.center)
-                            Text(track.artist)
-                                .font(.title3)
-                                .foregroundStyle(.secondary)
-                            Text(track.album)
-                                .font(.subheadline)
-                                .foregroundStyle(.tertiary)
-                        }
-                        VStack(spacing: 6) {
-                            SeekBar()
-                            HStack {
-                                Text(formatTime(app.player.currentTime))
-                                Spacer()
-                                Text(formatTime(app.player.duration))
-                            }
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        }
-                        HStack(spacing: 28) {
-                            if app.player.listeningMode == .music {
-                                control("shuffle", active: app.player.shuffle, label: "Shuffle") {
-                                    app.player.toggleShuffle()
-                                }
-                            } else {
-                                control("gobackward.15", label: "Skip back 15 seconds") {
-                                    app.player.skipBackward()
-                                }
-                            }
-                            control("backward.fill", label: app.player.listeningMode == .audiobook ? "Previous chapter" : "Previous") {
-                                app.player.previous()
-                            }
-                            Button {
-                                app.player.toggle()
-                            } label: {
-                                Image(systemName: app.player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                    .font(.system(size: 64))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(app.player.isPlaying ? "Pause" : "Play")
-                            control("forward.fill", label: app.player.listeningMode == .audiobook ? "Next chapter" : "Next") {
-                                app.player.next()
-                            }
-                            if app.player.listeningMode == .music {
-                                control(app.player.repeatMode.symbol, active: app.player.repeatMode != .off, label: app.player.repeatMode.label) {
-                                    app.player.cycleRepeat()
-                                }
-                            } else {
-                                control("goforward.30", label: "Skip forward 30 seconds") {
-                                    app.player.skipForward()
-                                }
-                            }
-                        }
-                        HStack(spacing: 20) {
-                            Button {
-                                app.toggleFavorite(track)
-                            } label: {
-                                Image(systemName: app.favorites.contains(track) ? "heart.fill" : "heart")
-                                    .font(.title2)
-                                    .foregroundStyle(app.favorites.contains(track) ? Color.red : Color.primary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Favorite")
-
-                            Menu {
-                                Button("Music") { app.player.setListeningMode(.music) }
-                                Button("Audiobook") { app.player.setListeningMode(.audiobook) }
-                            } label: {
-                                Label(app.player.listeningMode.label, systemImage: app.player.listeningMode == .audiobook ? "headphones" : "music.note")
-                            }
-
-                            Menu {
-                                ForEach([5, 15, 30, 45, 60], id: \.self) { minutes in
-                                    Button("\(minutes) minutes") {
-                                        app.player.startSleepTimer(.minutes(minutes))
-                                    }
-                                }
-                                Button("End of track") {
-                                    app.player.startSleepTimer(.endOfTrack)
-                                }
-                                if app.player.sleepTimerActive {
-                                    Button("Cancel timer", role: .destructive) {
-                                        app.player.cancelSleepTimer()
-                                    }
-                                }
-                            } label: {
-                                if let remaining = app.player.sleepRemaining, app.player.sleepTimerActive {
-                                    Label(formatTime(remaining), systemImage: "moon.zzz")
-                                } else {
-                                    Label("Sleep", systemImage: "moon.zzz")
-                                }
-                            }
-
-                            Menu {
-                                ForEach(EQPreset.allCases) { preset in
-                                    Button {
-                                        app.player.eqPreset = preset
-                                    } label: {
-                                        if app.player.eqPreset == preset {
-                                            Label(preset.title, systemImage: "checkmark")
-                                        } else {
-                                            Text(preset.title)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                Label("EQ", systemImage: "slider.horizontal.3")
-                            }
-                        }
-                        .padding(.top, 4)
-
-                        if app.player.listeningMode == .audiobook {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Speed")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                HStack {
-                                    ForEach(audiobookRates, id: \.self) { rate in
-                                        Button {
-                                            app.player.setPlaybackRate(rate)
-                                        } label: {
-                                            Text(rateLabel(rate))
-                                                .font(.subheadline.weight(app.player.playbackRate == rate ? .bold : .regular))
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 6)
-                                                .background(
-                                                    Capsule()
-                                                        .fill(app.player.playbackRate == rate ? Color.accentColor.opacity(0.2) : Color.clear)
-                                                )
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    } else {
-                        ContentUnavailableView("Nothing playing", systemImage: "music.note")
-                    }
-                }
-                .padding(.horizontal, 24)
-                .padding(.top, 12)
-                .padding(.bottom, 24)
-                .frame(maxWidth: 560)
-                .frame(maxWidth: .infinity, alignment: .top)
-            }
-            .navigationTitle("Now Playing")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                topBar
+                if let track = app.player.currentTrack {
+                    Spacer(minLength: 8)
+                    artwork(track, in: geo.size)
+                    Spacer(minLength: 16)
+                    titleRow(track)
+                    seekSection
+                        .padding(.top, 14)
+                    transport
+                        .padding(.top, 6)
+                    Spacer(minLength: 12)
+                    optionsRow
+                } else {
+                    Spacer()
+                    ContentUnavailableView("Nothing playing", systemImage: "music.note")
+                    Spacer()
                 }
             }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
+            .frame(maxWidth: 560)
+            .frame(maxWidth: .infinity)
         }
+        .background { ArtworkBackdrop() }
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 720)
         #endif
+    }
+
+    // MARK: Parts
+
+    private var topBar: some View {
+        HStack {
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.title3.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
+            Spacer()
+            VStack(spacing: 1) {
+                Text(app.player.listeningMode == .audiobook ? "Audiobook" : "Now Playing")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                if let album = app.player.currentTrack?.album, !album.isEmpty {
+                    Text(album)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+            // Balances the close button so the heading stays centred.
+            Color.clear.frame(width: 44, height: 44)
+        }
+        .padding(.top, 8)
+    }
+
+    private func artwork(_ track: Track, in size: CGSize) -> some View {
+        let side = max(min(size.width - 48, size.height * 0.42, 420), 120)
+        return ArtworkView(track: track, side: side)
+            .scaleEffect(app.player.isPlaying ? 1 : 0.86)
+            .shadow(color: .black.opacity(app.player.isPlaying ? 0.35 : 0.18), radius: app.player.isPlaying ? 24 : 12, y: 10)
+            .animation(.spring(response: 0.45, dampingFraction: 0.75), value: app.player.isPlaying)
+            .frame(maxWidth: .infinity)
+    }
+
+    private func titleRow(_ track: Track) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title)
+                    .font(.title2.bold())
+                    .lineLimit(2)
+                Text(track.artist)
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                app.toggleFavorite(track)
+            } label: {
+                Image(systemName: app.favorites.contains(track) ? "heart.fill" : "heart")
+                    .font(.title2)
+                    .foregroundStyle(app.favorites.contains(track) ? Color.red : Color.primary)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(app.favorites.contains(track) ? "Remove from Favorites" : "Add to Favorites")
+        }
+    }
+
+    private var seekSection: some View {
+        VStack(spacing: 2) {
+            SeekBar(barHeight: 28, trackColor: Color.primary.opacity(0.15))
+            HStack {
+                Text(formatTime(app.player.currentTime))
+                Spacer()
+                Text("-" + formatTime(max(app.player.duration - app.player.currentTime, 0)))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private var transport: some View {
+        HStack {
+            if app.player.listeningMode == .music {
+                control("shuffle", active: app.player.shuffle, size: 20, label: "Shuffle") {
+                    app.player.toggleShuffle()
+                }
+            } else {
+                control("gobackward.15", size: 24, label: "Skip back 15 seconds") {
+                    app.player.skipBackward()
+                }
+            }
+            Spacer()
+            control("backward.fill", size: 32, label: app.player.listeningMode == .audiobook ? "Previous chapter" : "Previous") {
+                app.player.previous()
+            }
+            Spacer()
+            Button {
+                app.player.toggle()
+            } label: {
+                Image(systemName: app.player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    .font(.system(size: 72))
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(app.player.isPlaying ? "Pause" : "Play")
+            Spacer()
+            control("forward.fill", size: 32, label: app.player.listeningMode == .audiobook ? "Next chapter" : "Next") {
+                app.player.next()
+            }
+            Spacer()
+            if app.player.listeningMode == .music {
+                control(app.player.repeatMode.symbol, active: app.player.repeatMode != .off, size: 20, label: app.player.repeatMode.label) {
+                    app.player.cycleRepeat()
+                }
+            } else {
+                control("goforward.30", size: 24, label: "Skip forward 30 seconds") {
+                    app.player.skipForward()
+                }
+            }
+        }
+    }
+
+    /// Listening mode, sleep timer, speed (audiobooks), EQ and, on iPhone, AirPlay.
+    private var optionsRow: some View {
+        HStack(alignment: .top, spacing: 0) {
+            Menu {
+                Picker("Listening mode", selection: Binding(
+                    get: { app.player.listeningMode },
+                    set: { app.player.setListeningMode($0) }
+                )) {
+                    Label("Music", systemImage: "music.note").tag(ListeningMode.music)
+                    Label("Audiobook", systemImage: "headphones").tag(ListeningMode.audiobook)
+                }
+            } label: {
+                option(
+                    app.player.listeningMode == .audiobook ? "headphones" : "music.note",
+                    app.player.listeningMode.label
+                )
+            }
+
+            Menu {
+                ForEach([5, 15, 30, 45, 60], id: \.self) { minutes in
+                    Button("\(minutes) minutes") {
+                        app.player.startSleepTimer(.minutes(minutes))
+                    }
+                }
+                Button("End of track") {
+                    app.player.startSleepTimer(.endOfTrack)
+                }
+                if app.player.sleepTimerActive {
+                    Button("Cancel timer", role: .destructive) {
+                        app.player.cancelSleepTimer()
+                    }
+                }
+            } label: {
+                if let remaining = app.player.sleepRemaining, app.player.sleepTimerActive {
+                    option("moon.zzz.fill", formatTime(remaining), active: true)
+                } else {
+                    option("moon.zzz", "Sleep")
+                }
+            }
+
+            if app.player.listeningMode == .audiobook {
+                Menu {
+                    Picker("Speed", selection: Binding(
+                        get: { app.player.playbackRate },
+                        set: { app.player.setPlaybackRate($0) }
+                    )) {
+                        ForEach(audiobookRates, id: \.self) { rate in
+                            Text(rateLabel(rate)).tag(rate)
+                        }
+                    }
+                } label: {
+                    option("gauge.with.dots.needle.67percent", rateLabel(app.player.playbackRate), active: app.player.playbackRate != 1)
+                }
+            }
+
+            Menu {
+                Picker("EQ", selection: Binding(
+                    get: { app.player.eqPreset },
+                    set: { app.player.eqPreset = $0 }
+                )) {
+                    ForEach(EQPreset.allCases) { preset in
+                        Text(preset.title).tag(preset)
+                    }
+                }
+            } label: {
+                option("slider.horizontal.3", app.player.eqPreset == .off ? "EQ" : app.player.eqPreset.title, active: app.player.eqPreset != .off)
+            }
+
+            #if os(iOS)
+            VStack(spacing: 4) {
+                RoutePicker()
+                    .frame(width: 28, height: 28)
+                Text("AirPlay")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
+            #endif
+        }
+        .tint(.primary)
+    }
+
+    private func option(_ symbol: String, _ title: String, active: Bool = false) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .frame(height: 28)
+            Text(title)
+                .font(.caption2)
+                .lineLimit(1)
+        }
+        .foregroundStyle(active ? Color.accentColor : Color.secondary)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
     }
 
     private func rateLabel(_ rate: Float) -> String {
@@ -1749,17 +1976,70 @@ struct NowPlayingView: View {
         return String(format: "%.2g×", rate)
     }
 
-    private func control(_ symbol: String, active: Bool = false, label: String, action: @escaping () -> Void) -> some View {
+    private func control(_ symbol: String, active: Bool = false, size: CGFloat, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.title2)
+                .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(active ? Color.accentColor : Color.primary)
-                .frame(width: 36, height: 36)
+                .frame(width: 48, height: 48)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 }
+
+/// The current song's artwork, blurred behind Now Playing; plain background without artwork.
+private struct ArtworkBackdrop: View {
+    @EnvironmentObject private var app: AppModel
+
+    var body: some View {
+        ZStack {
+            #if os(iOS)
+            Color(uiColor: .systemBackground)
+            #else
+            Color(nsColor: .windowBackgroundColor)
+            #endif
+            if let track = app.player.currentTrack, let image = app.player.artworkImage(for: track) {
+                GeometryReader { geo in
+                    platformImage(image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .blur(radius: 70)
+                        .opacity(0.6)
+                        .clipped()
+                }
+                Rectangle().fill(.ultraThinMaterial)
+            }
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.4), value: app.player.currentTrack?.id)
+    }
+
+    private func platformImage(_ image: PlatformImage) -> Image {
+        #if os(iOS)
+        Image(uiImage: image)
+        #else
+        Image(nsImage: image)
+        #endif
+    }
+}
+
+#if os(iOS)
+/// The system AirPlay / Bluetooth output picker.
+private struct RoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = .secondaryLabel
+        view.activeTintColor = .tintColor
+        view.prioritizesVideoDevices = false
+        return view
+    }
+
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
+#endif
 
 private struct SeekBar: View {
     @EnvironmentObject private var app: AppModel
