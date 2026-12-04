@@ -24,6 +24,14 @@ enum AppAppearance: String, CaseIterable, Identifiable {
         }
     }
 
+    var symbol: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
+    }
+
     #if os(iOS)
     var interfaceStyle: UIUserInterfaceStyle {
         switch self {
@@ -86,6 +94,51 @@ private struct WindowStyleSetter: UIViewRepresentable {
             super.didMoveToWindow()
             window?.overrideUserInterfaceStyle = style
         }
+    }
+}
+#endif
+
+#if os(iOS)
+/// A tall segmented switch for System, Light and Dark (the system segmented control
+/// can't be made taller). System is the default.
+private struct AppearanceSwitch: View {
+    @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
+    @Namespace private var selection
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(AppAppearance.allCases) { option in
+                Button {
+                    withAnimation(.snappy(duration: 0.25)) { appearance = option }
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: option.symbol)
+                            .font(.title3)
+                        Text(option.title)
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .foregroundStyle(appearance == option ? Color.primary : Color.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 64)
+                    .background {
+                        if appearance == option {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color(uiColor: .systemBackground))
+                                .shadow(color: .black.opacity(0.12), radius: 4, y: 1)
+                                .matchedGeometryEffect(id: "selected", in: selection)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.title)
+                .accessibilityAddTraits(appearance == option ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(uiColor: .tertiarySystemFill))
+        )
     }
 }
 #endif
@@ -840,9 +893,8 @@ private struct SettingsView: View {
             }
 
             Section {
-                AppearancePicker()
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+                AppearanceSwitch()
+                    .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
             } header: {
                 Text("Appearance")
             }
