@@ -651,6 +651,12 @@ struct RootView: View {
         query = ""
         searchPresented = false
         showFolder(for: track)
+        #if os(iOS)
+        // iPhone: go straight to the full player; the song's folder waits under Library.
+        if usesTabs {
+            selectedTab = .nowPlaying
+        }
+        #endif
     }
 
     private func showFolder(for track: Track) {
