@@ -1,6 +1,9 @@
 import AVFoundation
+import Accelerate
 import MediaPlayer
+import MediaToolbox
 import Foundation
+import os
 
 #if os(iOS)
 import UIKit
@@ -28,26 +31,180 @@ enum EQPreset: String, Codable, CaseIterable, Identifiable {
     case trebleBoost
     case spokenWord
     case flat
+    case custom
 
     var id: String { rawValue }
 
+    /// Built-in presets, shown before Custom.
+    static var presets: [EQPreset] { [.off, .flat, .bassBoost, .trebleBoost, .spokenWord] }
+
     var title: String {
         switch self {
-        case .off: return "Off"
+        case .off: return "Default"
         case .bassBoost: return "Bass Boost"
         case .trebleBoost: return "Treble Boost"
         case .spokenWord: return "Spoken Word"
         case .flat: return "Flat"
+        case .custom: return "Custom"
         }
     }
 
-    /// Gains in dB for a 3-band EQ (low / mid / high).
-    var gains: (Float, Float, Float) {
+    /// Gains in dB for each of `Equalizer.frequencies`. Custom uses the saved bands instead.
+    var bandGains: [Float] {
         switch self {
-        case .off, .flat: return (0, 0, 0)
-        case .bassBoost: return (6, 0, -1)
-        case .trebleBoost: return (-1, 0, 5)
-        case .spokenWord: return (-2, 3, 4)
+        case .off, .flat, .custom: return Array(repeating: 0, count: Equalizer.frequencies.count)
+        case .bassBoost: return [6, 5, 4, 2, 0.5, 0, 0, 0, 0, 0]
+        case .trebleBoost: return [0, 0, 0, 0, 0, 0.5, 1.5, 3, 5, 6]
+        case .spokenWord: return [-4, -3, -1.5, 0, 1.5, 3, 4, 3, 1, 0]
+        }
+    }
+}
+
+/// A 10-band graphic equalizer applied to every song through an audio processing tap.
+/// Gains are set from the main thread and read on the audio thread under a lock.
+enum Equalizer {
+    static let frequencies: [Float] = [32, 64, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000]
+    static let range: ClosedRange<Float> = -12...12
+
+    struct State {
+        var gains: [Float] = Array(repeating: 0, count: Equalizer.frequencies.count)
+        var enabled = false
+        var version = 0
+    }
+
+    static let state = OSAllocatedUnfairLock(initialState: State())
+
+    static func set(gains: [Float], enabled: Bool) {
+        state.withLock {
+            $0.gains = gains
+            $0.enabled = enabled
+            $0.version += 1
+        }
+    }
+
+    /// An audio mix that runs the equalizer on the asset's first audio track.
+    static func audioMix(for asset: AVAsset) async -> AVAudioMix? {
+        guard let track = try? await asset.loadTracks(withMediaType: .audio).first else { return nil }
+        var callbacks = MTAudioProcessingTapCallbacks(
+            version: kMTAudioProcessingTapCallbacksVersion_0,
+            clientInfo: nil,
+            init: tapInit,
+            finalize: tapFinalize,
+            prepare: tapPrepare,
+            unprepare: nil,
+            process: tapProcess
+        )
+        var tap: MTAudioProcessingTap?
+        let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
+        guard status == noErr, let tap else { return nil }
+        let parameters = AVMutableAudioMixInputParameters(track: track)
+        parameters.audioTapProcessor = tap
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = [parameters]
+        return mix
+    }
+
+    /// Per-tap filter state, owned by the tap and used only on the audio thread.
+    final class TapContext {
+        var sampleRate: Double = 44_100
+        var supported = false
+        var version = -1
+        var enabled = false
+        var preGain: Float = 1
+        var setup: vDSP_biquad_Setup?
+        var delays: [[Float]] = []
+        var scratch: [Float] = []
+
+        deinit {
+            if let setup { vDSP_biquad_DestroySetup(setup) }
+        }
+
+        func refresh(channels: Int) {
+            let current = Equalizer.state.withLock { $0 }
+            guard current.version != version || delays.count != channels else { return }
+            version = current.version
+            enabled = current.enabled && current.gains.contains { $0 != 0 }
+            if let setup { vDSP_biquad_DestroySetup(setup) }
+            setup = nil
+            guard enabled else { return }
+            var coefficients: [Double] = []
+            for (frequency, gain) in zip(Equalizer.frequencies, current.gains) {
+                coefficients += Equalizer.peaking(frequency: Double(frequency), gain: Double(gain), sampleRate: sampleRate)
+            }
+            setup = vDSP_biquad_CreateSetup(coefficients, vDSP_Length(Equalizer.frequencies.count))
+            let sections = Equalizer.frequencies.count
+            if delays.count != channels {
+                delays = Array(repeating: Array(repeating: 0, count: 2 * sections + 2), count: channels)
+            }
+            // Leave headroom for boosts so loud songs don't clip.
+            let maxBoost = current.gains.max() ?? 0
+            preGain = maxBoost > 0 ? powf(10, -maxBoost * 0.6 / 20) : 1
+        }
+    }
+
+    /// RBJ peaking filter, one octave wide, as vDSP biquad coefficients (b0, b1, b2, a1, a2).
+    static func peaking(frequency: Double, gain: Double, sampleRate: Double) -> [Double] {
+        guard gain != 0, frequency < sampleRate * 0.45 else { return [1, 0, 0, 0, 0] }
+        let a = pow(10, gain / 40)
+        let w0 = 2 * Double.pi * frequency / sampleRate
+        let alpha = sin(w0) / (2 * 1.41)
+        let cosW0 = cos(w0)
+        let a0 = 1 + alpha / a
+        return [
+            (1 + alpha * a) / a0,
+            (-2 * cosW0) / a0,
+            (1 - alpha * a) / a0,
+            (-2 * cosW0) / a0,
+            (1 - alpha / a) / a0
+        ]
+    }
+}
+
+private func tapInit(_ tap: MTAudioProcessingTap, _ clientInfo: UnsafeMutableRawPointer?, _ storageOut: UnsafeMutablePointer<UnsafeMutableRawPointer?>) {
+    storageOut.pointee = Unmanaged.passRetained(Equalizer.TapContext()).toOpaque()
+}
+
+private func tapFinalize(_ tap: MTAudioProcessingTap) {
+    Unmanaged<Equalizer.TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release()
+}
+
+private func tapPrepare(_ tap: MTAudioProcessingTap, _ maxFrames: CMItemCount, _ format: UnsafePointer<AudioStreamBasicDescription>) {
+    let context = Unmanaged<Equalizer.TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+    let asbd = format.pointee
+    context.sampleRate = asbd.mSampleRate
+    context.supported = asbd.mFormatID == kAudioFormatLinearPCM
+        && asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        && asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+        && asbd.mBitsPerChannel == 32
+    context.scratch = Array(repeating: 0, count: Int(maxFrames))
+    context.version = -1
+    context.delays = []
+}
+
+private func tapProcess(
+    _ tap: MTAudioProcessingTap,
+    _ frameCount: CMItemCount,
+    _ flags: MTAudioProcessingTapFlags,
+    _ bufferList: UnsafeMutablePointer<AudioBufferList>,
+    _ framesOut: UnsafeMutablePointer<CMItemCount>,
+    _ flagsOut: UnsafeMutablePointer<MTAudioProcessingTapFlags>
+) {
+    guard MTAudioProcessingTapGetSourceAudio(tap, frameCount, bufferList, flagsOut, nil, framesOut) == noErr else { return }
+    let context = Unmanaged<Equalizer.TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+    guard context.supported else { return }
+    let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
+    context.refresh(channels: buffers.count)
+    guard context.enabled, let setup = context.setup else { return }
+    var preGain = context.preGain
+    for (channel, buffer) in buffers.enumerated() where channel < context.delays.count {
+        guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+        let frames = min(Int(buffer.mDataByteSize) / MemoryLayout<Float>.size, context.scratch.count)
+        guard frames > 0 else { continue }
+        context.scratch.withUnsafeMutableBufferPointer { scratch in
+            vDSP_vsmul(data, 1, &preGain, scratch.baseAddress!, 1, vDSP_Length(frames))
+            context.delays[channel].withUnsafeMutableBufferPointer { delay in
+                vDSP_biquad(setup, delay.baseAddress!, scratch.baseAddress!, 1, data, 1, vDSP_Length(frames))
+            }
         }
     }
 }
@@ -70,7 +227,26 @@ final class PlayerController: ObservableObject {
     @Published var listeningMode: ListeningMode = .music
     @Published var playbackRate: Float = 1.0
     @Published var eqPreset: EQPreset = .off {
-        didSet { UserDefaults.standard.set(eqPreset.rawValue, forKey: Self.eqKey) }
+        didSet {
+            UserDefaults.standard.set(eqPreset.rawValue, forKey: Self.eqKey)
+            applyEqualizer()
+        }
+    }
+    /// The bands used by the Custom preset, in dB.
+    @Published var customEQGains: [Float] = Array(repeating: 0, count: Equalizer.frequencies.count) {
+        didSet {
+            UserDefaults.standard.set(customEQGains, forKey: Self.customEQKey)
+            if eqPreset == .custom { applyEqualizer() }
+        }
+    }
+
+    /// The gains the equalizer is using now.
+    var activeEQGains: [Float] {
+        eqPreset == .custom ? customEQGains : eqPreset.bandGains
+    }
+
+    private func applyEqualizer() {
+        Equalizer.set(gains: activeEQGains, enabled: eqPreset != .off)
     }
     @Published var gaplessEnabled = true {
         didSet { UserDefaults.standard.set(gaplessEnabled, forKey: Self.gaplessKey) }
@@ -95,9 +271,14 @@ final class PlayerController: ObservableObject {
         self.library = library
         self.mediaLibrary = mediaLibrary
         self.bookProgress = bookProgress
+        if let gains = UserDefaults.standard.array(forKey: Self.customEQKey) as? [Float],
+           gains.count == Equalizer.frequencies.count {
+            customEQGains = gains
+        }
         if let raw = UserDefaults.standard.string(forKey: Self.eqKey), let preset = EQPreset(rawValue: raw) {
             eqPreset = preset
         }
+        applyEqualizer()
         if UserDefaults.standard.object(forKey: Self.gaplessKey) != nil {
             gaplessEnabled = UserDefaults.standard.bool(forKey: Self.gaplessKey)
         }
@@ -437,6 +618,10 @@ final class PlayerController: ObservableObject {
             item.audioTimePitchAlgorithm = .spectral
         }
         player.replaceCurrentItem(with: item)
+        Task { [weak item] in
+            guard let item, let mix = await Equalizer.audioMix(for: item.asset) else { return }
+            item.audioMix = mix
+        }
         if time > 0 {
             player.seek(to: CMTime(seconds: time, preferredTimescale: 600))
         }
@@ -690,6 +875,7 @@ final class PlayerController: ObservableObject {
 
     private static let resumeKey = "MusicPlayer.Resume"
     private static let eqKey = "MusicPlayer.EQPreset"
+    private static let customEQKey = "MusicPlayer.CustomEQGains"
     private static let gaplessKey = "MusicPlayer.Gapless"
 }
 

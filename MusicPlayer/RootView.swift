@@ -24,14 +24,6 @@ enum AppAppearance: String, CaseIterable, Identifiable {
         }
     }
 
-    var symbol: String {
-        switch self {
-        case .system: return "circle.lefthalf.filled"
-        case .light: return "sun.max"
-        case .dark: return "moon"
-        }
-    }
-
     #if os(iOS)
     var interfaceStyle: UIUserInterfaceStyle {
         switch self {
@@ -106,27 +98,23 @@ private struct AppearanceSwitch: View {
     @Namespace private var selection
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             ForEach(AppAppearance.allCases) { option in
                 Button {
                     withAnimation(.snappy(duration: 0.25)) { appearance = option }
                 } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: option.symbol)
-                            .font(.title3)
-                        Text(option.title)
-                            .font(.subheadline.weight(.medium))
-                    }
-                    .foregroundStyle(appearance == option ? Color.primary : Color.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 64)
-                    .background {
-                        if appearance == option {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(Color(uiColor: .systemBackground))
-                                .shadow(color: .black.opacity(0.12), radius: 4, y: 1)
-                                .matchedGeometryEffect(id: "selected", in: selection)
+                    Text(option.title)
+                        .font(.subheadline.weight(appearance == option ? .semibold : .regular))
+                        .foregroundStyle(appearance == option ? Color.primary : Color.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background {
+                            if appearance == option {
+                                Capsule()
+                                    .fill(Color(uiColor: .systemBackground))
+                                    .shadow(color: .black.opacity(0.1), radius: 3, y: 1)
+                                    .matchedGeometryEffect(id: "selected", in: selection)
+                            }
                         }
-                    }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -134,9 +122,9 @@ private struct AppearanceSwitch: View {
                 .accessibilityAddTraits(appearance == option ? .isSelected : [])
             }
         }
-        .padding(4)
+        .padding(3)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            Capsule()
                 .fill(Color(uiColor: .tertiarySystemFill))
         )
     }
@@ -892,9 +880,21 @@ private struct SettingsView: View {
                 }
             }
 
+            Section("Sound") {
+                NavigationLink {
+                    EqualizerView()
+                } label: {
+                    LabeledContent {
+                        Text(app.player.eqPreset.title)
+                    } label: {
+                        Label("Equalizer", systemImage: "slider.vertical.3")
+                    }
+                }
+            }
+
             Section {
                 AppearanceSwitch()
-                    .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
+                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
             } header: {
                 Text("Appearance")
             }
@@ -1767,6 +1767,7 @@ private struct PageSizedSheet: ViewModifier {
 struct NowPlayingView: View {
     @EnvironmentObject private var app: AppModel
     @Environment(\.dismiss) private var dismiss
+    @State private var showEqualizer = false
 
     private let audiobookRates: [Float] = [0.8, 1, 1.25, 1.5, 1.75, 2]
 
@@ -1797,6 +1798,20 @@ struct NowPlayingView: View {
             .frame(maxWidth: .infinity)
         }
         .background { ArtworkBackdrop() }
+        .sheet(isPresented: $showEqualizer) {
+            NavigationStack {
+                EqualizerView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showEqualizer = false }
+                        }
+                    }
+            }
+            .environmentObject(app)
+            #if os(macOS)
+            .frame(minWidth: 520, minHeight: 520)
+            #endif
+        }
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 720)
         #endif
@@ -1986,9 +2001,15 @@ struct NowPlayingView: View {
                     get: { app.player.eqPreset },
                     set: { app.player.eqPreset = $0 }
                 )) {
-                    ForEach(EQPreset.allCases) { preset in
+                    ForEach(EQPreset.presets + [.custom]) { preset in
                         Text(preset.title).tag(preset)
                     }
+                }
+                Divider()
+                Button {
+                    showEqualizer = true
+                } label: {
+                    Label("Edit Equalizer…", systemImage: "slider.vertical.3")
                 }
             } label: {
                 option("slider.horizontal.3", app.player.eqPreset == .off ? "EQ" : app.player.eqPreset.title, active: app.player.eqPreset != .off)
@@ -2039,6 +2060,197 @@ struct NowPlayingView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+}
+
+/// Presets and a 10-band manual equalizer. Moving a band switches to Custom.
+struct EqualizerView: View {
+    @EnvironmentObject private var app: AppModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(EQPreset.presets + [.custom]) { preset in
+                            Button {
+                                withAnimation(.snappy) { app.player.eqPreset = preset }
+                            } label: {
+                                Text(preset.title)
+                                    .font(.subheadline.weight(app.player.eqPreset == preset ? .semibold : .regular))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .foregroundStyle(app.player.eqPreset == preset ? Color.white : Color.primary)
+                                    .background(
+                                        Capsule().fill(app.player.eqPreset == preset ? Color.accentColor : Color.secondary.opacity(0.15))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(app.player.eqPreset == preset ? .isSelected : [])
+                            .id(preset)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+                .onAppear { proxy.scrollTo(app.player.eqPreset, anchor: .center) }
+                .onChange(of: app.player.eqPreset) { _, preset in
+                    withAnimation { proxy.scrollTo(preset, anchor: .center) }
+                }
+                }
+
+                EQBandsView(
+                    gains: app.player.activeEQGains,
+                    active: app.player.eqPreset != .off,
+                    onChange: setGain
+                )
+                .frame(height: 300)
+                .padding(.horizontal, 12)
+
+                Text("Drag a bar up or down to boost or cut that range. Double-tap a bar to reset it.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
+
+                if app.player.eqPreset != .off {
+                    Button("Reset to Default") {
+                        withAnimation(.snappy) {
+                            app.player.customEQGains = Array(repeating: 0, count: Equalizer.frequencies.count)
+                            app.player.eqPreset = .off
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+            }
+            .padding(.vertical, 16)
+        }
+        .navigationTitle("Equalizer")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+
+    /// Starts Custom from whatever is playing now, then changes one band.
+    private func setGain(_ index: Int, _ gain: Float) {
+        var gains = app.player.activeEQGains
+        gains[index] = gain
+        app.player.customEQGains = gains
+        if app.player.eqPreset != .custom {
+            app.player.eqPreset = .custom
+        }
+    }
+}
+
+/// Ten vertical bars with a response curve through them; drag anywhere in a column.
+private struct EQBandsView: View {
+    var gains: [Float]
+    var active: Bool
+    var onChange: (Int, Float) -> Void
+
+    private let labelHeight: CGFloat = 20
+    private let range = Equalizer.range
+
+    var body: some View {
+        GeometryReader { geo in
+            let count = Equalizer.frequencies.count
+            let column = geo.size.width / CGFloat(count)
+            let top = labelHeight
+            let height = geo.size.height - labelHeight * 2
+            let y: (Float) -> CGFloat = { gain in
+                top + height * CGFloat((range.upperBound - gain) / (range.upperBound - range.lowerBound))
+            }
+            let points = gains.indices.map { CGPoint(x: column * (CGFloat($0) + 0.5), y: y(gains[$0])) }
+
+            ZStack(alignment: .topLeading) {
+                // Grid: +12, +6, 0, -6, -12 dB.
+                ForEach([12, 6, 0, -6, -12] as [Float], id: \.self) { level in
+                    Path { path in
+                        path.move(to: CGPoint(x: 0, y: y(level)))
+                        path.addLine(to: CGPoint(x: geo.size.width, y: y(level)))
+                    }
+                    .stroke(Color.secondary.opacity(level == 0 ? 0.45 : 0.18), style: StrokeStyle(lineWidth: 1, dash: level == 0 ? [] : [3, 4]))
+                }
+
+                // Tracks and the filled part from 0 dB to each band's gain.
+                ForEach(gains.indices, id: \.self) { index in
+                    let x = column * (CGFloat(index) + 0.5)
+                    Capsule()
+                        .fill(Color.secondary.opacity(0.15))
+                        .frame(width: 6, height: height)
+                        .position(x: x, y: top + height / 2)
+                    let zero = y(0)
+                    let value = y(gains[index])
+                    Capsule()
+                        .fill(active ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.3))
+                        .frame(width: 6, height: max(abs(value - zero), 0.1))
+                        .position(x: x, y: (value + zero) / 2)
+                }
+
+                // Smooth response curve through every band (Catmull-Rom).
+                Path { path in
+                    guard let first = points.first else { return }
+                    path.move(to: first)
+                    for i in 1..<points.count {
+                        let p0 = points[max(i - 2, 0)], p1 = points[i - 1]
+                        let p2 = points[i], p3 = points[min(i + 1, points.count - 1)]
+                        let c1 = CGPoint(x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6)
+                        let c2 = CGPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6)
+                        path.addCurve(to: p2, control1: c1, control2: c2)
+                    }
+                }
+                .stroke(active ? Color.accentColor : Color.secondary, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+
+                // Thumbs, gain labels and frequency labels.
+                ForEach(gains.indices, id: \.self) { index in
+                    let x = column * (CGFloat(index) + 0.5)
+                    Circle()
+                        .fill(Color.white)
+                        .overlay(Circle().stroke(active ? Color.accentColor : Color.secondary, lineWidth: 2.5))
+                        .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+                        .frame(width: 22, height: 22)
+                        .position(points[index])
+                    Text(gainLabel(gains[index]))
+                        .font(.caption2.monospacedDigit().weight(.medium))
+                        .foregroundStyle(gains[index] == 0 ? Color.secondary : Color.primary)
+                        .position(x: x, y: labelHeight / 2)
+                    Text(frequencyLabel(Equalizer.frequencies[index]))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .position(x: x, y: geo.size.height - labelHeight / 2)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let index = min(max(Int(value.startLocation.x / column), 0), count - 1)
+                        let fraction = Float((value.location.y - top) / max(height, 1))
+                        var gain = range.upperBound - fraction * (range.upperBound - range.lowerBound)
+                        gain = min(max((gain * 2).rounded() / 2, range.lowerBound), range.upperBound)
+                        if gain != gains[index] { onChange(index, gain) }
+                    }
+            )
+            .simultaneousGesture(
+                SpatialTapGesture(count: 2)
+                    .onEnded { value in
+                        let index = min(max(Int(value.location.x / column), 0), count - 1)
+                        onChange(index, 0)
+                    }
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Equalizer bands")
+            .accessibilityValue(zip(Equalizer.frequencies, gains).map { "\(frequencyLabel($0)) hertz \(gainLabel($1)) decibels" }.joined(separator: ", "))
+        }
+    }
+
+    private func gainLabel(_ gain: Float) -> String {
+        if gain == 0 { return "0" }
+        let text = gain == gain.rounded() ? String(format: "%.0f", abs(gain)) : String(format: "%.1f", abs(gain))
+        return (gain > 0 ? "+" : "−") + text
+    }
+
+    private func frequencyLabel(_ frequency: Float) -> String {
+        frequency >= 1_000 ? String(format: "%.0fk", frequency / 1_000) : String(format: "%.0f", frequency)
     }
 }
 
