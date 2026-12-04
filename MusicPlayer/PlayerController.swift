@@ -222,7 +222,14 @@ final class PlayerController: ObservableObject {
     @Published var shuffle = false
     @Published var repeatMode: RepeatMode = .off
     @Published var isScrubbing = false
-    @Published var listeningMode: ListeningMode = .music
+    /// Music or Audiobook for every song. New installs start in Audiobook; the user's choice
+    /// is saved and stays until they change it.
+    @Published var listeningMode: ListeningMode = ListeningMode(
+        rawValue: UserDefaults.standard.string(forKey: PlayerController.listeningModeKey) ?? ""
+    ) ?? .audiobook {
+        didSet { UserDefaults.standard.set(listeningMode.rawValue, forKey: Self.listeningModeKey) }
+    }
+    static let listeningModeKey = "MusicPlayer.ListeningMode"
     @Published var playbackRate: Float = 1.0
     @Published var eqPreset: EQPreset = .off {
         didSet {
@@ -317,9 +324,12 @@ final class PlayerController: ObservableObject {
         queue = restored
         shuffle = resume.shuffle
         repeatMode = resume.repeatMode
-        let index = restored.indices.contains(resume.index) ? resume.index : 0
-        listeningMode = mode(for: restored[index])
+        // Earlier versions saved the mode only with the resume state; carry it over once.
+        if UserDefaults.standard.string(forKey: Self.listeningModeKey) == nil, let saved = resume.listeningMode {
+            listeningMode = saved
+        }
         playbackRate = listeningMode == .audiobook ? (resume.playbackRate ?? 1) : 1
+        let index = restored.indices.contains(resume.index) ? resume.index : 0
         #if os(macOS)
         load(index: index, autoplay: true, time: resume.time)
         #else
@@ -329,7 +339,6 @@ final class PlayerController: ObservableObject {
 
     func play(tracks: [Track], startingAt track: Track) {
         guard !tracks.isEmpty else { return }
-        applyMode(for: track)
         var ordered = tracks
         if listeningMode == .music, shuffle {
             ordered.shuffle()
@@ -382,7 +391,6 @@ final class PlayerController: ObservableObject {
         duration = 0
         isScrubbing = false
         isPlaying = false
-        listeningMode = .music
         playbackRate = 1.0
         updateNowPlaying(rate: 0)
         UserDefaults.standard.removeObject(forKey: Self.resumeKey)
@@ -475,11 +483,6 @@ final class PlayerController: ObservableObject {
 
     func setListeningMode(_ mode: ListeningMode) {
         listeningMode = mode
-        if let track = currentTrack {
-            let key = Self.bookKey(for: track)
-            if mode == .audiobook { audiobookFolders.insert(key) } else { audiobookFolders.remove(key) }
-            UserDefaults.standard.set(Array(audiobookFolders), forKey: Self.audiobookFoldersKey)
-        }
         if mode == .audiobook {
             shuffle = false
             repeatMode = .off
@@ -600,39 +603,6 @@ final class PlayerController: ObservableObject {
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
         }
-    }
-
-    // MARK: - Listening mode per folder
-
-    private static let audiobookFoldersKey = "MusicPlayer.AudiobookFolders"
-
-    /// Folders (or Music app albums) the user switched to Audiobook. Everything else plays as Music.
-    private lazy var audiobookFolders = Set(
-        UserDefaults.standard.stringArray(forKey: Self.audiobookFoldersKey) ?? []
-    )
-
-    /// A book is a folder of chapters, or an album in the Music app.
-    private static func bookKey(for track: Track) -> String {
-        if track.isMediaLibraryItem {
-            return "album:\(track.album)"
-        }
-        let folder = (track.relativePath as NSString).deletingLastPathComponent
-        return "folder:\(track.folderID.uuidString):\(folder)"
-    }
-
-    private func mode(for track: Track) -> ListeningMode {
-        audiobookFolders.contains(Self.bookKey(for: track)) ? .audiobook : .music
-    }
-
-    /// Starting a song uses the mode its folder was last set to (Music unless chosen otherwise).
-    private func applyMode(for track: Track) {
-        let mode = mode(for: track)
-        guard mode != listeningMode else { return }
-        listeningMode = mode
-        if mode == .music {
-            playbackRate = 1.0
-        }
-        refreshRemoteCommands()
     }
 
     private func load(index: Int, autoplay: Bool, time: TimeInterval) {
