@@ -343,13 +343,16 @@ struct RootView: View {
             .tabItem { Label("Favorites", systemImage: "heart") }
             .tag(AppTab.favorites)
 
-            // Always shown; until access is allowed it offers to use songs from the Music app.
-            NavigationStack {
-                MediaLibraryList(focusTrackID: focusedTrackID)
+            // Shown only once songs from the Music app have been added
+            // (Settings › Use Songs on This iPhone asks for access).
+            if hasOnPhoneSongs {
+                NavigationStack {
+                    MediaLibraryList(focusTrackID: focusedTrackID)
+                }
+                .modifier(AboveBottomBar(height: keyboardVisible ? 0 : bottomBarHeight))
+                .tabItem { Label("On iPhone", systemImage: "iphone") }
+                .tag(AppTab.onPhone)
             }
-            .modifier(AboveBottomBar(height: keyboardVisible ? 0 : bottomBarHeight))
-            .tabItem { Label("On iPhone", systemImage: "iphone") }
-            .tag(AppTab.onPhone)
 
             NavigationStack {
                 SettingsView(
@@ -382,6 +385,11 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardVisible = false
         }
+        .onChange(of: hasOnPhoneSongs) { _, has in
+            if !has, selectedTab == .onPhone {
+                selectedTab = .library
+            }
+        }
         .onChange(of: hasCurrentTrack) { _, has in
             if !has, selectedTab == .nowPlaying {
                 selectedTab = .library
@@ -389,16 +397,20 @@ struct RootView: View {
         }
     }
 
+    private var hasOnPhoneSongs: Bool {
+        !app.mediaLibrary.tracks.isEmpty
+    }
+
     private var hasCurrentTrack: Bool {
         app.player.currentTrack != nil
     }
 
-    /// The tabs in the bottom bar, in order; Now Playing only while a song is loaded.
+    /// The tabs in the bottom bar, in order; Now Playing and On iPhone only when they have content.
     private var visibleTabs: [AppTab] {
         var tabs: [AppTab] = []
         if hasCurrentTrack { tabs.append(.nowPlaying) }
         tabs += [.library, .favorites]
-        tabs.append(.onPhone)
+        if hasOnPhoneSongs { tabs.append(.onPhone) }
         tabs.append(.settings)
         return tabs
     }
