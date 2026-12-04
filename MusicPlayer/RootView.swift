@@ -323,6 +323,7 @@ struct RootView: View {
             // First tab: the full player, once a song is loaded.
             if hasCurrentTrack {
                 NowPlayingView(showsCloseButton: false)
+                    .padding(.bottom, keyboardVisible ? 0 : bottomBarHeight)
                     .modifier(AboveBottomBar(height: keyboardVisible ? 0 : bottomBarHeight))
                     .tabItem { Label("Now Playing", systemImage: "play.circle") }
                     .tag(AppTab.nowPlaying)
@@ -920,6 +921,8 @@ private enum AppTab: Hashable {
 private struct SettingsView: View {
     @EnvironmentObject private var app: AppModel
     @ObservedObject var updates: UpdateChecker
+    @State private var checkingForUpdates = false
+    @State private var updateStatus: String?
     var chooseFolder: () -> Void
     var showReset: () -> Void
     var showWhatsNew: () -> Void
@@ -1008,6 +1011,27 @@ private struct SettingsView: View {
                     } label: {
                         Label("Update to \(version)", systemImage: "arrow.down.circle")
                     }
+                } else {
+                    Button {
+                        Task { await checkForUpdates() }
+                    } label: {
+                        HStack {
+                            Label("Check for Updates", systemImage: "arrow.triangle.2.circlepath")
+                            Spacer()
+                            if checkingForUpdates {
+                                ProgressView()
+                            } else if let updateStatus {
+                                Text(updateStatus)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .disabled(checkingForUpdates)
+                }
+                if let url = URL(string: "https://mujassir.com/cassette/support") {
+                    Link(destination: url) {
+                        Label("Support", systemImage: "questionmark.circle")
+                    }
                 }
                 if let url = URL(string: "https://mujassir.com/cassette/privacy") {
                     Link(destination: url) {
@@ -1017,6 +1041,18 @@ private struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+    }
+
+    private func checkForUpdates() async {
+        checkingForUpdates = true
+        updateStatus = nil
+        let result = await updates.checkForUpdate(force: true)
+        checkingForUpdates = false
+        switch result {
+        case .upToDate: updateStatus = "Up to date"
+        case .failed: updateStatus = "Couldn\u{2019}t check"
+        case .updateAvailable, nil: updateStatus = nil
+        }
     }
 
     private var versionText: String {
@@ -1032,7 +1068,10 @@ private struct AboveBottomBar: ViewModifier {
     func body(content: Content) -> some View {
         content
             .toolbar(.hidden, for: .tabBar)
-            .safeAreaPadding(.bottom, height)
+            // Every list and scroll view in the tab can scroll its last rows clear of the
+            // bar, with a little breathing room above it.
+            .contentMargins(.bottom, height > 0 ? height + 16 : 0, for: .scrollContent)
+            .contentMargins(.bottom, height > 0 ? height : 0, for: .scrollIndicators)
     }
 }
 
