@@ -1055,15 +1055,8 @@ private struct PhoneBottomBar: View {
         return Button {
             withAnimation(.snappy(duration: 0.25)) { selection = tab }
         } label: {
-            VStack(spacing: 2) {
-                Image(systemName: tab.symbol(selected: selected))
-                    .font(.system(size: 20, weight: .medium))
-                    .frame(height: 26)
-                Text(tab.title)
-                    .font(.caption2.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
+            Image(systemName: tab.symbol(selected: selected))
+                .font(.system(size: 22, weight: .medium))
             .foregroundStyle(selected ? Color.accentColor : Color.primary)
             .frame(maxWidth: .infinity, minHeight: 54)
             .background {
