@@ -170,6 +170,8 @@ struct RootView: View {
     /// iPhone only: the selected bottom tab and the Library tab's pushed folders.
     @State private var selectedTab: AppTab = .library
     @State private var libraryPath: [String] = []
+    @State private var keyboardVisible = false
+    @State private var bottomBarHeight: CGFloat = 0
     #endif
 
     /// iPhone uses a bottom tab bar; iPad and Mac keep the split view.
@@ -321,6 +323,7 @@ struct RootView: View {
             // First tab: the full player, once a song is loaded.
             if hasCurrentTrack {
                 NowPlayingView(showsCloseButton: false)
+                    .modifier(AboveBottomBar(height: keyboardVisible ? 0 : bottomBarHeight))
                     .tabItem { Label("Now Playing", systemImage: "play.circle") }
                     .tag(AppTab.nowPlaying)
             }
@@ -328,14 +331,14 @@ struct RootView: View {
             NavigationStack(path: $libraryPath) {
                 libraryTabRoot
             }
-            .modifier(MiniPlayerInset(openPlayer: openPlayer))
+            .modifier(AboveBottomBar(height: keyboardVisible ? 0 : bottomBarHeight))
             .tabItem { Label("Library", systemImage: "folder") }
             .tag(AppTab.library)
 
             NavigationStack {
                 FavoritesList(focusTrackID: focusedTrackID)
             }
-            .modifier(MiniPlayerInset(openPlayer: openPlayer))
+            .modifier(AboveBottomBar(height: keyboardVisible ? 0 : bottomBarHeight))
             .tabItem { Label("Favorites", systemImage: "heart") }
             .tag(AppTab.favorites)
 
@@ -345,7 +348,7 @@ struct RootView: View {
                 NavigationStack {
                     MediaLibraryList(focusTrackID: focusedTrackID)
                 }
-                .modifier(MiniPlayerInset(openPlayer: openPlayer))
+                .modifier(AboveBottomBar(height: keyboardVisible ? 0 : bottomBarHeight))
                 .tabItem { Label("On iPhone", systemImage: "iphone") }
                 .tag(AppTab.onPhone)
             }
@@ -358,9 +361,29 @@ struct RootView: View {
                     showWhatsNew: { showWhatsNew = true }
                 )
             }
-            .modifier(MiniPlayerInset(openPlayer: openPlayer))
+            .modifier(AboveBottomBar(height: keyboardVisible ? 0 : bottomBarHeight))
             .tabItem { Label("Settings", systemImage: "gearshape") }
             .tag(AppTab.settings)
+        }
+        .overlay(alignment: .bottom) {
+            if !keyboardVisible {
+                PhoneBottomBar(
+                    selection: $selectedTab,
+                    tabs: visibleTabs,
+                    showsMiniPlayer: hasCurrentTrack && selectedTab != .nowPlaying,
+                    openPlayer: openPlayer
+                )
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: keyboardVisible)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardVisible = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardVisible = false
         }
         .onChange(of: hasOnPhoneSongs) { _, has in
             if !has, selectedTab == .onPhone {
@@ -380,6 +403,16 @@ struct RootView: View {
 
     private var hasCurrentTrack: Bool {
         app.player.currentTrack != nil
+    }
+
+    /// The tabs in the bottom bar, in order; Now Playing and On iPhone only when they have content.
+    private var visibleTabs: [AppTab] {
+        var tabs: [AppTab] = []
+        if hasCurrentTrack { tabs.append(.nowPlaying) }
+        tabs += [.library, .favorites]
+        if hasOnPhoneSongs { tabs.append(.onPhone) }
+        tabs.append(.settings)
+        return tabs
     }
     #endif
 
@@ -856,6 +889,26 @@ struct RootView: View {
 #if os(iOS)
 private enum AppTab: Hashable {
     case nowPlaying, library, favorites, onPhone, settings
+
+    var title: String {
+        switch self {
+        case .nowPlaying: return "Now Playing"
+        case .library: return "Library"
+        case .favorites: return "Favorites"
+        case .onPhone: return "On iPhone"
+        case .settings: return "Settings"
+        }
+    }
+
+    func symbol(selected: Bool) -> String {
+        switch self {
+        case .nowPlaying: return selected ? "play.circle.fill" : "play.circle"
+        case .library: return selected ? "folder.fill" : "folder"
+        case .favorites: return selected ? "heart.fill" : "heart"
+        case .onPhone: return "iphone"
+        case .settings: return selected ? "gearshape.fill" : "gearshape"
+        }
+    }
 }
 
 /// Settings tab (iPhone): the folder and library actions that sit under the sidebar on iPad.
@@ -967,39 +1020,91 @@ private struct SettingsView: View {
     }
 }
 
-/// The mini player floats just above the tab bar on every tab, at the tab bar's height.
-/// (The iOS 26 tab bar accessory has a fixed, shorter height, so it is not used.)
-private struct MiniPlayerInset: ViewModifier {
-    @EnvironmentObject private var app: AppModel
-    var openPlayer: () -> Void
+/// Hides the system tab bar and keeps a tab's content clear of the custom bottom bar.
+private struct AboveBottomBar: ViewModifier {
+    var height: CGFloat
 
     func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if app.player.currentTrack != nil {
-                CompactMiniPlayer(openPlayer: openPlayer)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 8)
-            }
-        }
+        content
+            .toolbar(.hidden, for: .tabBar)
+            .safeAreaPadding(.bottom, height)
     }
 }
 
-/// One-row player above the iPhone tab bar: artwork, title and artist, play/pause and next.
-/// Same height and capsule shape as the tab bar. Tap or swipe up to open Now Playing.
-private struct CompactMiniPlayer: View {
+/// iPhone bottom bar: one glass panel holding the mini player (when it is useful) above the
+/// tab buttons. The mini player shows while a song is loaded and you are not on Now Playing.
+private struct PhoneBottomBar: View {
     @EnvironmentObject private var app: AppModel
     @Environment(\.colorScheme) private var colorScheme
+    @Binding var selection: AppTab
+    var tabs: [AppTab]
+    var showsMiniPlayer: Bool
     var openPlayer: () -> Void
+    @Namespace private var selectionPill
 
-    /// The height of the iOS 26 floating tab bar.
-    private let height: CGFloat = 62
+    var body: some View {
+        VStack(spacing: 0) {
+            if showsMiniPlayer {
+                MiniPlayerRow(openPlayer: openPlayer)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            HStack(spacing: 0) {
+                ForEach(tabs, id: \.self) { tab in
+                    tabButton(tab)
+                }
+            }
+            .padding(4)
+        }
+        .modifier(BarGlass(cornerRadius: 30, shadowOpacity: colorScheme == .dark ? 0.5 : 0.12))
+        .padding(.horizontal, 20)
+        .padding(.bottom, 2)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: showsMiniPlayer)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: tabs)
+    }
+
+    private func tabButton(_ tab: AppTab) -> some View {
+        let selected = selection == tab
+        return Button {
+            withAnimation(.snappy(duration: 0.25)) { selection = tab }
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: tab.symbol(selected: selected))
+                    .font(.system(size: 20, weight: .medium))
+                    .frame(height: 26)
+                Text(tab.title)
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(selected ? Color.accentColor : Color.primary)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.08))
+                        .matchedGeometryEffect(id: "pill", in: selectionPill)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tab.title)
+        .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+    }
+}
+
+/// The mini player row in the bottom bar: artwork, title and artist, play/pause and next.
+/// Tap or swipe up to open Now Playing.
+private struct MiniPlayerRow: View {
+    @EnvironmentObject private var app: AppModel
+    var openPlayer: () -> Void
 
     var body: some View {
         if let track = app.player.currentTrack {
             HStack(spacing: 10) {
                 Button(action: openPlayer) {
                     HStack(spacing: 10) {
-                        ArtworkView(track: track, side: 44)
+                        ArtworkView(track: track, side: 40)
                             .clipShape(Circle())
                         VStack(alignment: .leading, spacing: 1) {
                             Text(track.title)
@@ -1041,15 +1146,15 @@ private struct CompactMiniPlayer: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Next")
             }
-            .padding(.leading, 9)
+            .padding(.leading, 12)
             .padding(.trailing, 12)
-            .frame(height: height)
-            .modifier(CapsuleGlass(shadowOpacity: colorScheme == .dark ? 0.5 : 0.12))
+            .padding(.top, 8)
+            .padding(.bottom, 6)
             .overlay(alignment: .bottom) {
                 ProgressLine()
-                    .padding(.horizontal, 28)
-                    .padding(.bottom, 3)
+                    .padding(.horizontal, 22)
             }
+            .padding(.bottom, 4)
             .gesture(
                 DragGesture(minimumDistance: 20)
                     .onEnded { value in
@@ -1060,16 +1165,18 @@ private struct CompactMiniPlayer: View {
     }
 }
 
-/// Liquid Glass capsule on iOS 26, like the tab bar; a material capsule before that.
-private struct CapsuleGlass: ViewModifier {
+/// Liquid Glass on iOS 26, like system bars; a material panel before that.
+private struct BarGlass: ViewModifier {
+    var cornerRadius: CGFloat
     var shadowOpacity: Double
 
     func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.interactive(), in: Capsule())
+            content.glassEffect(.regular, in: shape)
         } else {
             content.background {
-                Capsule()
+                shape
                     .fill(.regularMaterial)
                     .shadow(color: .black.opacity(shadowOpacity), radius: 12, y: 4)
             }
