@@ -20,9 +20,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     ) {
         self.interfaceController = interfaceController
         Task { @MainActor in
+            configureNowPlayingButtons()
             interfaceController.setRootTemplate(makeTabBar(), animated: false) { [weak self] _, _ in
                 // Opening Cassette with a song loaded goes straight to Now Playing.
-                self?.showNowPlayingIfLoaded()
+                self?.showNowPlayingFromSource()
             }
             observeLibrary()
         }
@@ -30,7 +31,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     /// Coming back to Cassette in CarPlay (from Maps, the Home screen or Siri) shows Now Playing.
     func sceneDidBecomeActive(_ scene: UIScene) {
-        Task { @MainActor in showNowPlayingIfLoaded() }
+        Task { @MainActor in showNowPlayingFromSource() }
     }
 
     func templateApplicationScene(
@@ -89,7 +90,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             .store(in: &observers)
         NotificationCenter.default.publisher(for: .cassetteVoicePlaybackStarted)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.showNowPlaying { } }
+            .sink { [weak self] _ in self?.showNowPlayingFromSource() }
             .store(in: &observers)
         app.objectWillChange
             .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
@@ -138,27 +139,31 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         item.handler = { [weak self] _, completion in
             Task { @MainActor in
                 guard let self else { return completion() }
-                let level = CarPlayFolderLevel(tracks: tracks, path: path)
-                let template: CPListTemplate
-                if level.subfolders.isEmpty {
-                    template = CPListTemplate(title: name, sections: [self.tracksSection(level.songs)])
-                } else {
-                    var sections: [CPListSection] = []
-                    let folders = level.subfolders.map {
-                        self.folderItem(name: $0.name, tracks: $0.tracks, path: $0.path)
-                    }
-                    sections.append(CPListSection(items: Array(folders.prefix(Self.maxItems)), header: "Folders", sectionIndexTitle: nil))
-                    let room = Self.maxItems - folders.count
-                    if !level.songs.isEmpty, room > 0 {
-                        let songs = self.trackItems(level.songs, limit: room)
-                        sections.append(CPListSection(items: songs, header: "Songs", sectionIndexTitle: nil))
-                    }
-                    template = CPListTemplate(title: name, sections: sections)
-                }
+                let template = self.folderTemplate(name: name, tracks: tracks, path: path)
                 self.interfaceController?.pushTemplate(template, animated: true) { _, _ in completion() }
             }
         }
         return item
+    }
+
+    /// The list for one folder: its subfolders, then the songs directly in it.
+    @MainActor
+    private func folderTemplate(name: String, tracks: [Track], path: String) -> CPListTemplate {
+        let level = CarPlayFolderLevel(tracks: tracks, path: path)
+        if level.subfolders.isEmpty {
+            return CPListTemplate(title: name, sections: [tracksSection(level.songs)])
+        }
+        var sections: [CPListSection] = []
+        let folders = level.subfolders.map {
+            folderItem(name: $0.name, tracks: $0.tracks, path: $0.path)
+        }
+        sections.append(CPListSection(items: Array(folders.prefix(Self.maxItems)), header: "Folders", sectionIndexTitle: nil))
+        let room = Self.maxItems - folders.count
+        if !level.songs.isEmpty, room > 0 {
+            let songs = trackItems(level.songs, limit: room)
+            sections.append(CPListSection(items: songs, header: "Songs", sectionIndexTitle: nil))
+        }
+        return CPListTemplate(title: name, sections: sections)
     }
 
     /// A row for songs that sit directly in an added folder (not in a subfolder).
@@ -178,11 +183,118 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     // MARK: - Songs
 
-    /// Shows Now Playing when a song is loaded (playing or paused); otherwise stays on the tabs.
+    /// Shows Now Playing when a song is loaded (playing or paused), with the list it was played
+    /// from underneath, so Back goes to that list: Favorites, or the song's folder in Library.
+    /// Used when Cassette opens Now Playing by itself (connecting, returning to the app, Siri);
+    /// tapping a song already pushes Now Playing on top of the list it was tapped in.
     @MainActor
-    private func showNowPlayingIfLoaded() {
-        guard AppModel.shared.player.currentTrack != nil else { return }
-        showNowPlaying { }
+    private func showNowPlayingFromSource() {
+        let app = AppModel.shared
+        guard let controller = interfaceController,
+              let track = app.player.currentTrack,
+              !(controller.topTemplate is CPNowPlayingTemplate) else { return }
+        let tabBar = controller.rootTemplate as? CPTabBarTemplate
+        let fromFavorites = isPlayingFavorites()
+        if let tab = fromFavorites ? favoritesTemplate : libraryTemplate {
+            tabBar?.select(tab)
+        }
+        controller.popToRootTemplate(animated: false) { [weak self] _, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let lists = fromFavorites ? [] : self.folderTemplates(for: track)
+                self.push(lists + [CPNowPlayingTemplate.shared])
+            }
+        }
+    }
+
+    /// Whether the queue is the Favorites list (started from Favorites, here or on the phone).
+    /// Worked out from the queue, since it is restored from disk after a relaunch.
+    @MainActor
+    private func isPlayingFavorites() -> Bool {
+        let app = AppModel.shared
+        let queue = Set(app.player.queue.map(\.stableKey))
+        guard !queue.isEmpty else { return false }
+        let favorites = Set(app.favoriteTracks.map(\.stableKey))
+        guard queue.isSubset(of: favorites) else { return false }
+        // A folder whose songs are all favorites: it was played from the folder.
+        guard let track = app.player.currentTrack, !track.isMediaLibraryItem else { return true }
+        let parent = (track.relativePath as NSString).deletingLastPathComponent
+        let folder = Set(app.library.tracks.filter {
+            $0.folderID == track.folderID && ($0.relativePath as NSString).deletingLastPathComponent == parent
+        }.map(\.stableKey))
+        return queue != folder
+    }
+
+    /// The Library lists leading to `track`'s folder, as the user would open them.
+    /// CarPlay allows 5 templates deep for audio apps. Keeping at most 2 folder lists leaves room
+    /// for Now Playing and its Search screen (tab bar + 2 lists + Now Playing + Search);
+    /// Back from the first kept list goes to Library.
+    @MainActor
+    private func folderTemplates(for track: Track) -> [CPTemplate] {
+        let library = AppModel.shared.library
+        guard !track.isMediaLibraryItem,
+              let root = library.folders.first(where: { $0.id == track.folderID }) else { return [] }
+        let rootTracks = library.tracks.filter { $0.folderID == root.id }
+        let components = (track.relativePath as NSString).deletingLastPathComponent
+            .split(separator: "/").map(String.init)
+        guard !components.isEmpty else {
+            // Songs directly in the added folder: the row under the folder's own name.
+            let songs = CarPlayFolderLevel(tracks: rootTracks, path: "").songs
+            return [CPListTemplate(title: root.name, sections: [tracksSection(songs)])]
+        }
+        var templates: [CPTemplate] = []
+        for depth in 1...components.count {
+            let path = components[0..<depth].joined(separator: "/")
+            let below = rootTracks.filter { $0.relativePath.hasPrefix(path + "/") }
+            templates.append(folderTemplate(name: components[depth - 1], tracks: below, path: path))
+        }
+        return Array(templates.suffix(2))
+    }
+
+    // MARK: - Search (Siri)
+
+    /// CarPlay audio apps can't open Siri or a search screen themselves; the system's
+    /// "Ask Siri to play…" row is how they offer voice search. Now Playing gets a search
+    /// button that opens a list with that row.
+    @MainActor
+    private func configureNowPlayingButtons() {
+        let image = UIImage(systemName: "magnifyingglass") ?? UIImage()
+        let search = CPNowPlayingImageButton(image: image) { [weak self] _ in
+            Task { @MainActor in self?.showSiriSearch() }
+        }
+        CPNowPlayingTemplate.shared.updateNowPlayingButtons([search])
+    }
+
+    @MainActor
+    private func showSiriSearch() {
+        guard let controller = interfaceController else { return }
+        // Audio apps may go 5 templates deep. When Now Playing is already that deep, go to
+        // the Library tab instead: its top row is the same Siri row.
+        if controller.templates.count >= 5 {
+            if let tabBar = controller.rootTemplate as? CPTabBarTemplate, let library = libraryTemplate {
+                tabBar.select(library)
+            }
+            controller.popToRootTemplate(animated: true, completion: nil)
+            return
+        }
+        let template = CPListTemplate(
+            title: "Search",
+            sections: [],
+            assistantCellConfiguration: playMediaAssistant()
+        )
+        template.emptyViewTitleVariants = ["Ask Siri to play a song, artist or album"]
+        template.emptyViewSubtitleVariants = ["Tap the row above, or say “Hey Siri, play … in Cassette”."]
+        controller.pushTemplate(template, animated: true, completion: nil)
+    }
+
+    /// Pushes templates one after another; only the last one animates.
+    @MainActor
+    private func push(_ templates: [CPTemplate]) {
+        guard let controller = interfaceController, let first = templates.first else { return }
+        let rest = Array(templates.dropFirst())
+        controller.pushTemplate(first, animated: rest.isEmpty) { [weak self] _, _ in
+            Task { @MainActor in self?.push(rest) }
+        }
     }
 
     @MainActor
