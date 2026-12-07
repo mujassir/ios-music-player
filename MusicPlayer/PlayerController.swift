@@ -266,6 +266,15 @@ final class PlayerController: ObservableObject {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
+    #if os(iOS)
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
+    #endif
+    /// Whether the user wants audio playing. Unlike `isPlaying`, an interruption
+    /// (call, Siri, alarm) or a stall doesn't change it; only play and pause do.
+    private var wantsPlayback = false
+    /// Set when an interruption begins while the user wants playback, so it can resume when it ends.
+    private var resumeAfterInterruption = false
     private var didRestore = false
     private var sleepTask: Task<Void, Never>?
     private var fadeTask: Task<Void, Never>?
@@ -296,6 +305,9 @@ final class PlayerController: ObservableObject {
         MPNowPlayingInfoCenter.default().playbackState = .stopped
         #endif
         observePlayback()
+        #if os(iOS)
+        observeAudioSession()
+        #endif
     }
 
     var currentTrack: Track? {
@@ -366,6 +378,7 @@ final class PlayerController: ObservableObject {
 
     func play() {
         guard currentTrack != nil else { return }
+        wantsPlayback = true
         configureSession()
         player.rate = effectiveRate
         updateNowPlaying(rate: Double(effectiveRate))
@@ -374,6 +387,8 @@ final class PlayerController: ObservableObject {
     }
 
     func pause() {
+        wantsPlayback = false
+        resumeAfterInterruption = false
         player.pause()
         updateNowPlaying(rate: 0)
         persistBookProgress()
@@ -383,6 +398,8 @@ final class PlayerController: ObservableObject {
 
     func clear() {
         cancelSleepTimer()
+        wantsPlayback = false
+        resumeAfterInterruption = false
         player.pause()
         player.replaceCurrentItem(with: nil)
         queue = []
@@ -597,6 +614,7 @@ final class PlayerController: ObservableObject {
             queue.remove(at: index)
             if queue.isEmpty {
                 currentIndex = nil
+                wantsPlayback = false
                 player.replaceCurrentItem(with: nil)
                 publishWidgetSnapshot()
                 return
@@ -621,10 +639,12 @@ final class PlayerController: ObservableObject {
         if time > 0 {
             player.seek(to: CMTime(seconds: time, preferredTimescale: 600))
         }
+        wantsPlayback = autoplay
         if autoplay {
             configureSession()
             player.rate = effectiveRate
         } else {
+            resumeAfterInterruption = false
             player.pause()
         }
         updateNowPlaying(rate: autoplay ? Double(effectiveRate) : 0)
@@ -736,6 +756,78 @@ final class PlayerController: ObservableObject {
     }
 
     #if os(iOS)
+    /// iOS pauses the player for calls, Siri, alarms and other apps' audio, but
+    /// never resumes it: the app has to (#29). Also pauses when headphones or a
+    /// Bluetooth device disconnect, so music doesn't move to the speaker.
+    private func observeAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: session,
+            queue: .main
+        ) { [weak self] notification in
+            let info = notification.userInfo ?? [:]
+            guard let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+            let rawReason = info[AVAudioSessionInterruptionReasonKey] as? UInt
+            let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            self?.handleInterruption(
+                type,
+                reason: rawReason.flatMap(AVAudioSession.InterruptionReason.init(rawValue:)),
+                options: AVAudioSession.InterruptionOptions(rawValue: rawOptions)
+            )
+        }
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: session,
+            queue: .main
+        ) { [weak self] notification in
+            guard let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  AVAudioSession.RouteChangeReason(rawValue: rawReason) == .oldDeviceUnavailable else { return }
+            self?.handleOutputDeviceLost()
+        }
+    }
+
+    private func handleInterruption(
+        _ type: AVAudioSession.InterruptionType,
+        reason: AVAudioSession.InterruptionReason?,
+        options: AVAudioSession.InterruptionOptions
+    ) {
+        switch type {
+        case .began:
+            // A "began" for an app that was suspended is stale: nothing was interrupted while it played.
+            if reason == .appWasSuspended { return }
+            resumeAfterInterruption = wantsPlayback
+            guard wantsPlayback else { return }
+            updateNowPlaying(rate: 0)
+            persistBookProgress()
+            persist()
+            publishWidgetSnapshot()
+        case .ended:
+            // Resume only if it was playing when the interruption began, the user
+            // hasn't paused since, and iOS says to. iOS leaves out .shouldResume when
+            // another app took over the audio (a video, a VoIP app), and then the
+            // music stays paused, as Apple's guidelines ask.
+            let resume = resumeAfterInterruption && wantsPlayback && options.contains(.shouldResume)
+            resumeAfterInterruption = false
+            if resume {
+                play()
+            } else if wantsPlayback, player.timeControlStatus == .paused {
+                // Staying paused: make the app, lock screen and widget agree.
+                pause()
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleOutputDeviceLost() {
+        // AVPlayer pauses by itself here; record it as a pause so the controls
+        // show it, and a later interruption ending doesn't restart the music.
+        guard wantsPlayback else { return }
+        pause()
+    }
+
     private func configureRemoteCommands() {
         refreshRemoteCommands()
         let center = MPRemoteCommandCenter.shared()
