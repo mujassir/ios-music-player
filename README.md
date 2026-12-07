@@ -51,6 +51,8 @@ Tapping a song plays it and queues the other songs in the same folder, in the cu
   - Repeat all continues through the queue and wraps to the start.
   - Repeat off plays the next song if there is one. After the last song it continues from the first song.
 - When a song ends with repeat off and more songs remain, the next song starts.
+- On iPhone and iPad, a call, Siri, an alarm or a timer pauses playback, and it resumes when the interruption ends. It stays paused if you paused it yourself, or if another app (a video, a VoIP call) took over the audio and iOS doesn't ask apps to resume.
+- Unplugging headphones or disconnecting a Bluetooth device pauses playback, so it doesn't continue on the speaker.
 - The queue, position, shuffle, and repeat mode are saved. On Mac, the app resumes and keeps playing. On iPhone and iPad, it restores the song paused at the saved position.
 - The mini player sits at the bottom while something is playing. Its title scrolls while audio is playing.
 - **Now Playing** shows large artwork, title, artist, album, the seek bar with elapsed and remaining time, and shuffle, previous, play/pause, next, and repeat.
