@@ -13,6 +13,40 @@ enum WhatsNew {
 
     /// Features to show per version. A version with no entry shows nothing.
     static let releases: [String: [Feature]] = [
+        // The App Store still has 1.3.0, so 1.4.3 is the first public 1.4 release:
+        // its new features first, then the 1.4.0–1.4.2 highlights.
+        "1.4.3": [
+            Feature(
+                symbol: "wifi",
+                title: "Wi-Fi Transfer",
+                detail: "Add songs from your computer\u{2019}s web browser over Wi-Fi. No cable or account needed."
+            ),
+            Feature(
+                symbol: "doc.zipper",
+                title: "Albums from ZIP files",
+                detail: "Open a ZIP album, such as a Bandcamp download, and Cassette adds its songs and cover."
+            ),
+            Feature(
+                symbol: "square.grid.2x2",
+                title: "New tab bar",
+                detail: "Now Playing, Library, Favorites and Settings are one tap away, with search from anywhere."
+            ),
+            Feature(
+                symbol: "slider.vertical.3",
+                title: "Equalizer and appearance",
+                detail: "Shape the sound with presets or 10 bands, and choose Light or Dark, in Settings."
+            ),
+            Feature(
+                symbol: "phone.arrow.down.left",
+                title: "Picks up after calls",
+                detail: "Music carries on by itself after a call, Siri or an alarm."
+            ),
+            Feature(
+                symbol: "car.fill",
+                title: "Better CarPlay",
+                detail: "Back takes you to the folder or Favorites you\u{2019}re playing, and Now Playing has a search button for Siri."
+            )
+        ],
         // The App Store went from 1.3.0 to 1.4.2, so this also covers 1.4.0's highlights.
         "1.4.2": [
             Feature(
