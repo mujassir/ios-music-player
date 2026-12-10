@@ -14,7 +14,7 @@ enum WhatsNew {
     /// Features to show per version. A version with no entry shows nothing.
     static let releases: [String: [Feature]] = [
         // The App Store still has 1.3.0, so 1.4.3 is the first public 1.4 release:
-        // its new features first, then the 1.4.0–1.4.2 highlights.
+        // Wi-Fi Transfer and ZIP albums, plus resuming after calls from 1.4.2.
         "1.4.3": [
             Feature(
                 symbol: "wifi",
@@ -25,21 +25,6 @@ enum WhatsNew {
                 symbol: "doc.zipper",
                 title: "Albums from ZIP files",
                 detail: "Open a ZIP album, such as a Bandcamp download, and Cassette adds its songs and cover."
-            ),
-            Feature(
-                symbol: "square.grid.2x2",
-                title: "Tabs at the bottom",
-                detail: "Library, Favorites and Settings are one tap away at the bottom of the screen, with search beside them."
-            ),
-            Feature(
-                symbol: "slider.vertical.3",
-                title: "Your own equalizer",
-                detail: "Set 10 bands yourself in Settings, alongside the Bass Boost and Spoken Word presets."
-            ),
-            Feature(
-                symbol: "circle.lefthalf.filled",
-                title: "Light or Dark",
-                detail: "Choose System, Light or Dark in Settings."
             ),
             Feature(
                 symbol: "phone.arrow.down.left",
