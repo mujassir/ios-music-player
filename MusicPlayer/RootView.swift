@@ -1,3 +1,4 @@
+import StoreKit
 import SwiftUI
 
 #if os(iOS)
@@ -161,6 +162,7 @@ struct RootView: View {
     #endif
     @State private var didOpenRestoredFolder = false
     @State private var showPlayer = false
+    @Environment(\.requestReview) private var requestReview
     @State private var showFolderPicker = false
     @State private var showResetConfirmation = false
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
@@ -169,6 +171,7 @@ struct RootView: View {
     @StateObject private var updates = UpdateChecker.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var showWhatsNew = false
+    @State private var showWiFiTransfer = false
     /// iPhone only: the selected bottom tab and the Library tab's pushed folders.
     @State private var selectedTab: AppTab = .library
     @State private var libraryPath: [String] = []
@@ -198,6 +201,11 @@ struct RootView: View {
             if libraryIsEmpty {
                 WelcomeView(
                     chooseFolder: chooseFolder,
+                    openWiFiTransfer: {
+                        #if os(iOS)
+                        showWiFiTransfer = true
+                        #endif
+                    },
                     useOnDeviceLibrary: {
                         Task {
                             await app.mediaLibrary.requestAccessAndLoad()
@@ -245,15 +253,45 @@ struct RootView: View {
                 .environmentObject(app)
                 .modifier(PageSizedSheet())
         }
+        // Back in the library after Now Playing: a calm moment to maybe ask for a rating.
+        .onChange(of: showPlayer) { _, shown in
+            if !shown { askForReviewIfAppropriate() }
+        }
         #if os(iOS)
+        .onChange(of: selectedTab) { old, new in
+            if new == .library, old != .library { askForReviewIfAppropriate() }
+        }
+        .onChange(of: libraryPath) { old, new in
+            if new.count < old.count { askForReviewIfAppropriate() }
+        }
         .background {
             FolderPickerPresenter(isPresented: $showFolderPicker) { urls in
                 app.library.add(urls: urls)
             }
         }
         .onOpenURL { url in
+            // Songs, or a ZIP album (a Bandcamp download, say), from Files, Safari or the share sheet.
             app.library.importAudioFiles([url])
         }
+        .sheet(isPresented: $showWiFiTransfer) {
+            NavigationStack {
+                WiFiTransferView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showWiFiTransfer = false }
+                        }
+                    }
+            }
+            .environmentObject(app)
+        }
+        .overlay(alignment: .top) {
+            if let progress = app.library.importProgress {
+                ImportProgressBanner(progress: progress, message: app.library.statusMessage)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.default, value: app.library.importProgress == nil)
         // App Store update check: at most once a day, on launch and when coming back to the app.
         .task {
             // What's New first, once per updated version; the update alert waits for it.
@@ -264,6 +302,7 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { old, phase in
             guard phase == .active, old == .background else { return }
+            ReviewPrompt.recordActiveDay()
             Task { await updates.check() }
         }
         .sheet(isPresented: $showWhatsNew, onDismiss: { WhatsNew.markSeen() }) {
@@ -557,6 +596,11 @@ struct RootView: View {
                         Label("Add Folder", systemImage: "folder.badge.plus")
                     }
                     #if os(iOS)
+                    Button {
+                        showWiFiTransfer = true
+                    } label: {
+                        Label("Wi-Fi Transfer", systemImage: "wifi")
+                    }
                     Button {
                         Task { await app.mediaLibrary.requestAccessAndLoad() }
                     } label: {
@@ -923,6 +967,18 @@ struct RootView: View {
     }
     #endif
 
+    /// Asks StoreKit for the rating prompt when `ReviewPrompt` says the moment is right.
+    private func askForReviewIfAppropriate() {
+        guard ReviewPrompt.shouldAsk(isPlaying: app.player.isPlaying) else { return }
+        Task { @MainActor in
+            // Let the navigation finish first, and check again: playback may have started meanwhile.
+            try? await Task.sleep(for: .seconds(1))
+            guard ReviewPrompt.shouldAsk(isPlaying: app.player.isPlaying) else { return }
+            ReviewPrompt.markAsked()
+            requestReview()
+        }
+    }
+
     private func chooseFolder() {
         #if os(macOS)
         app.library.pickFolders()
@@ -979,6 +1035,11 @@ private struct SettingsView: View {
                 }
                 Button(action: chooseFolder) {
                     Label("Add Folder", systemImage: "folder.badge.plus")
+                }
+                NavigationLink {
+                    WiFiTransferView()
+                } label: {
+                    Label("Wi-Fi Transfer", systemImage: "wifi")
                 }
                 Button {
                     app.library.rescanAll()
@@ -1068,9 +1129,12 @@ private struct SettingsView: View {
                     }
                     .disabled(checkingForUpdates)
                 }
+                Link(destination: UpdateChecker.writeReviewURL) {
+                    Label("Rate Cassette", systemImage: "star")
+                }
                 if let url = URL(string: "https://mujassir.com/cassette/support") {
                     Link(destination: url) {
-                        Label("Support", systemImage: "questionmark.circle")
+                        Label("Support & Feedback", systemImage: "questionmark.circle")
                     }
                 }
                 if let url = URL(string: "https://mujassir.com/cassette/privacy") {
@@ -1098,6 +1162,28 @@ private struct SettingsView: View {
     private var versionText: String {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         return build.isEmpty ? WhatsNew.currentVersion : "\(WhatsNew.currentVersion) (\(build))"
+    }
+}
+
+/// Shown over the app while a ZIP album is unpacked.
+private struct ImportProgressBanner: View {
+    let progress: Double
+    let message: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(message)
+                .font(.footnote.weight(.medium))
+                .lineLimit(1)
+            ProgressView(value: progress)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 360)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        .padding(.horizontal)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -1216,6 +1302,7 @@ private struct SidebarFolder: Identifiable, Hashable {
 private struct WelcomeView: View {
     @EnvironmentObject private var app: AppModel
     var chooseFolder: () -> Void
+    var openWiFiTransfer: () -> Void
     var useOnDeviceLibrary: () -> Void
 
     var body: some View {
@@ -1237,6 +1324,10 @@ private struct WelcomeView: View {
                 Button("Use Songs on This iPhone", action: useOnDeviceLibrary)
                     .buttonStyle(.bordered)
                     .controlSize(.large)
+                Button(action: openWiFiTransfer) {
+                    Label("Add from a Computer over Wi-Fi", systemImage: "wifi")
+                }
+                .font(.subheadline)
                 if app.mediaLibrary.isLoading {
                     ProgressView("Checking music on this iPhone…")
                         .font(.footnote)
@@ -1250,7 +1341,7 @@ private struct WelcomeView: View {
                 }
                 #endif
             }
-            Text("Tip: Share or AirDrop audio into Cassette, or pick files from Downloads.")
+            Text("Tip: Share or AirDrop audio or a ZIP album into Cassette, or pick files from Downloads.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

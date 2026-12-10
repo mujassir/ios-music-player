@@ -20,6 +20,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     ) {
         self.interfaceController = interfaceController
         Task { @MainActor in
+            ReviewPrompt.carPlayConnected = true
             configureNowPlayingButtons()
             interfaceController.setRootTemplate(makeTabBar(), animated: false) { [weak self] _, _ in
                 // Opening Cassette with a song loaded goes straight to Now Playing.
@@ -39,6 +40,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didDisconnectInterfaceController interfaceController: CPInterfaceController
     ) {
         self.interfaceController = nil
+        Task { @MainActor in ReviewPrompt.carPlayConnected = false }
         libraryTemplate = nil
         favoritesTemplate = nil
         observers.removeAll()

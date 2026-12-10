@@ -51,6 +51,9 @@ struct MusicPlayerApp: App {
             MenuBarPlayer()
                 .environmentObject(app)
                 .modifier(AppearanceApplier())
+                // The rating prompt never shows while this panel is open.
+                .onAppear { ReviewPrompt.menuBarPanelOpen = true }
+                .onDisappear { ReviewPrompt.menuBarPanelOpen = false }
         } label: {
             DockWindowOpener()
         }

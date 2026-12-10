@@ -14,6 +14,8 @@ final class LibraryStore: ObservableObject {
     @Published var tracks: [Track] = []
     @Published var isScanning = false
     @Published var statusMessage = ""
+    /// Progress (0...1) of a ZIP album being unpacked; nil when none is.
+    @Published var importProgress: Double?
 
     private var openFolders: [UUID: URL] = [:]
     private var scanQueue: Task<Void, Never>?
@@ -152,9 +154,9 @@ final class LibraryStore: ObservableObject {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.audio, .mp3, .mpeg4Audio, .aiff, .wav]
+        panel.allowedContentTypes = [.audio, .mp3, .mpeg4Audio, .aiff, .wav, .zip]
         panel.prompt = "Import"
-        panel.message = "Choose audio files to import into Cassette"
+        panel.message = "Choose audio files or ZIP albums to import into Cassette"
         panel.begin { [weak self] response in
             guard response == .OK else { return }
             Task { @MainActor in
@@ -411,6 +413,12 @@ final class LibraryStore: ObservableObject {
         var artworkFilename: String? = existingArtwork
         if let artwork, !artwork.isEmpty, let stored = storeArtwork(artwork, id: id) {
             artworkFilename = stored
+        } else if artworkFilename == nil,
+                  let cover = AlbumArchive.coverImage(nextTo: file),
+                  let data = try? Data(contentsOf: cover), !data.isEmpty,
+                  let stored = storeArtwork(data, id: id) {
+            // No embedded artwork: use the folder's cover.jpg / folder.jpg.
+            artworkFilename = stored
         }
 
         let filename = file.deletingPathExtension().lastPathComponent
@@ -560,6 +568,12 @@ final class LibraryStore: ObservableObject {
     /// Copies audio files into the Inbox folder and indexes them.
     func importAudioFiles(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
+        let archives = urls.filter { $0.pathExtension.lowercased() == "zip" }
+        for archive in archives {
+            importZIP(archive)
+        }
+        let urls = urls.filter { $0.pathExtension.lowercased() != "zip" }
+        guard !urls.isEmpty else { return }
         let inbox = Self.inboxDirectory
         var importedAny = false
         for url in urls {
@@ -569,7 +583,7 @@ final class LibraryStore: ObservableObject {
             }
             let ext = url.pathExtension.lowercased()
             guard AudioFile.extensions.contains(ext) else { continue }
-            let destination = uniqueInboxURL(for: url.lastPathComponent, in: inbox)
+            let destination = Self.uniqueURL(for: url.lastPathComponent, in: inbox)
             do {
                 if FileManager.default.fileExists(atPath: destination.path) {
                     try FileManager.default.removeItem(at: destination)
@@ -584,10 +598,56 @@ final class LibraryStore: ObservableObject {
             statusMessage = "No supported audio files to import."
             return
         }
+        indexInbox()
+    }
+
+    /// Lists the Inbox folder if needed and rescans it, after files were added to it.
+    func indexInbox() {
         ensureInboxFolderListed()
         if let inboxFolder = folders.first(where: { $0.name == Self.inboxFolderName }) {
             enqueueScan(inboxFolder)
         }
+    }
+
+    /// Unpacks a ZIP album (a Bandcamp download, say) into its own folder in the Inbox and indexes it.
+    /// - Parameter removeAfterImport: delete the ZIP afterwards (for copies Cassette made itself).
+    func importZIP(_ url: URL, removeAfterImport: Bool = false) {
+        let name = url.deletingPathExtension().lastPathComponent
+        statusMessage = "Unpacking \(name)…"
+        importProgress = 0
+        let inbox = Self.inboxDirectory
+        Task { [weak self] in
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<AlbumArchive.Unpacked, Error> in
+                let started = url.startAccessingSecurityScopedResource()
+                defer {
+                    if started { url.stopAccessingSecurityScopedResource() }
+                    if removeAfterImport { try? FileManager.default.removeItem(at: url) }
+                }
+                return Result {
+                    try AlbumArchive.unpack(url, into: inbox) { fraction in
+                        Task { @MainActor in
+                            if self?.importProgress != nil { self?.importProgress = fraction }
+                        }
+                    }
+                }
+            }.value
+            guard let self else { return }
+            self.importProgress = nil
+            switch result {
+            case .success(let unpacked):
+                self.statusMessage = "Added \(unpacked.songCount) songs from \(unpacked.folder.lastPathComponent)."
+                self.indexInbox()
+            case .failure(let error):
+                self.statusMessage = "Couldn\u{2019}t import \(name): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Where Wi-Fi Transfer writes uploads while they arrive; outside the Inbox so half-sent files are never scanned.
+    nonisolated static var transferStagingDirectory: URL {
+        let dir = supportDirectory.appendingPathComponent("WiFiTransfer", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
     }
 
     private static let inboxFolderName = "Inbox"
@@ -611,7 +671,8 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    private func uniqueInboxURL(for filename: String, in directory: URL) -> URL {
+    /// `directory/filename`, or `filename 2`, `filename 3`… when that name is taken.
+    nonisolated static func uniqueURL(for filename: String, in directory: URL) -> URL {
         let base = (filename as NSString).deletingPathExtension
         let ext = (filename as NSString).pathExtension
         var candidate = directory.appendingPathComponent(filename)

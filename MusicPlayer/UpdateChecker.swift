@@ -11,6 +11,8 @@ final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
     static let appStoreID = "6838230184"
     static let appStoreURL = URL(string: "itms-apps://apps.apple.com/app/id\(appStoreID)")!
+    /// Opens the App Store's "Write a Review" page for Cassette.
+    static let writeReviewURL = URL(string: "itms-apps://apps.apple.com/app/id\(appStoreID)?action=write-review")!
 
     /// The newer version on the App Store, if there is one this device can install.
     @Published private(set) var availableVersion: String?

@@ -6,6 +6,10 @@ options:
     macOS: "15.0"
   createIntermediateGroups: true
   groupSortPosition: top
+packages:
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation
+    from: 0.9.19
 settings:
   SWIFT_VERSION: "5.0"
   MARKETING_VERSION: "1.4.2"
@@ -23,6 +27,7 @@ targets:
           - macOS/**
     dependencies:
       - target: CassetteWidgets
+      - package: ZIPFoundation
       - sdk: CarPlay.framework
       - sdk: Intents.framework
     settings:
@@ -48,6 +53,7 @@ targets:
           - INPlayMediaIntent
         INSupportedMediaCategories:
           - INMediaCategoryMusic
+        NSLocalNetworkUsageDescription: In Wi-Fi Transfer, Cassette receives songs that a computer on this network sends from its web browser.
         NSAppleMusicUsageDescription: Cassette can play songs already on this iPhone when you allow access. Music stays on your device.
         UIBackgroundModes:
           - audio
@@ -68,6 +74,11 @@ targets:
               - public.mpeg-4-audio
               - com.microsoft.waveform-audio
               - public.aiff-audio
+          - CFBundleTypeName: ZIP Archive
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.pkware.zip-archive
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -119,6 +130,8 @@ targets:
       - path: MusicPlayer
         excludes:
           - CarPlaySceneDelegate.swift
+    dependencies:
+      - package: ZIPFoundation
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mujassir.Cassette
