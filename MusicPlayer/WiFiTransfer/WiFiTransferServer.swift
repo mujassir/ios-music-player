@@ -4,7 +4,7 @@ import Network
 
 /// A small HTTP/1.1 server for Wi-Fi Transfer: serves the upload page and receives files.
 ///
-/// - Listens on Wi-Fi only, on a random port, and drops connections from outside the local network.
+/// - Listens on Wi-Fi or Personal Hotspot (never cellular), on a random port, and drops connections from outside the local network.
 /// - Every API call carries the session's PIN (`X-Cassette-PIN`); five wrong PINs stop the server.
 ///   A custom header also means pages on other sites can't call the API (CORS preflight is never answered).
 /// - Uploads are `POST /api/upload?name=<file name>` with the raw file as the body, streamed to disk.
@@ -69,10 +69,9 @@ final class WiFiTransferServer {
         // A random port each session; retry a few times if it's taken.
         guard let port = NWEndpoint.Port(rawValue: UInt16.random(in: 8000...8999)) else { return }
         let parameters = NWParameters.tcp
-        #if !targetEnvironment(simulator)
-        // The simulator receives the host Mac's requests over loopback, so it can't require Wi-Fi.
-        parameters.requiredInterfaceType = .wifi
-        #endif
+        // Never on the cellular network. Not limited to Wi-Fi either: a computer joined to this
+        // iPhone's Personal Hotspot arrives on the hotspot's bridge interface, not on Wi-Fi.
+        parameters.prohibitedInterfaceTypes = [.cellular]
         // LAN only is enforced in `accept`, which drops any peer outside private and link-local ranges.
         let listener: NWListener
         do {

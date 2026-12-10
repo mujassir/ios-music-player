@@ -1,15 +1,33 @@
 #if os(iOS)
 import CoreImage.CIFilterBuiltins
+import Network
 import SwiftUI
 import UIKit
 
-/// Runs Wi-Fi Transfer for the screen that shows it: start, stop, uploads in progress, inactivity timeout.
+/// Runs Wi-Fi Transfer for the screen that shows it: waits for a network, start, stop, uploads
+/// in progress, inactivity timeout.
 @MainActor
 final class WiFiTransfer: ObservableObject {
+    /// How a computer can reach this device.
+    enum Network: Equatable {
+        /// Joined to a Wi-Fi network (a router, or another device's hotspot).
+        case wifi(ip: String)
+        /// This iPhone's Personal Hotspot is on; computers joined to it can reach it.
+        case hotspot(ip: String)
+
+        var ip: String {
+            switch self {
+            case .wifi(let ip), .hotspot(let ip): return ip
+            }
+        }
+    }
+
     enum State: Equatable {
         case stopped(reason: String?)
+        /// Wanted to run, but there is no Wi-Fi or hotspot; starts by itself once there is.
+        case waitingForNetwork
         case starting
-        case running(address: String)
+        case running(address: String, network: Network)
     }
 
     struct Upload: Identifiable {
@@ -30,25 +48,44 @@ final class WiFiTransfer: ObservableObject {
 
     private let library: LibraryStore
     private var server: WiFiTransferServer?
+    private var port: UInt16?
     private var idleTimer: Timer?
     private var lastActivity = Date()
     private var rescan: Task<Void, Never>?
+    private var pathMonitor: NWPathMonitor?
+    private var recheck: Task<Void, Never>?
 
     init(library: LibraryStore) {
         self.library = library
     }
 
     var isRunning: Bool {
-        if case .stopped = state { return false }
-        return true
+        switch state {
+        case .starting, .running: return true
+        case .stopped, .waitingForNetwork: return false
+        }
     }
 
+    /// Starts now if there is a network, otherwise waits for one.
     func start() {
         guard !isRunning else { return }
-        guard let ip = Self.wifiAddress() else {
-            state = .stopped(reason: "Connect this device to Wi-Fi, on the same network as your computer.")
-            return
+        watchNetwork()
+        if let network = Self.currentNetwork() {
+            startServer(on: network)
+        } else {
+            state = .waitingForNetwork
         }
+    }
+
+    func stop(reason: String? = nil) {
+        stopServer()
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        recheck?.cancel()
+        state = .stopped(reason: reason)
+    }
+
+    private func startServer(on network: Network) {
         let staging = LibraryStore.transferStagingDirectory
         // Leftovers from an earlier session that was cut short.
         for leftover in (try? FileManager.default.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil)) ?? [] {
@@ -57,7 +94,10 @@ final class WiFiTransfer: ObservableObject {
         let server = WiFiTransferServer(inbox: LibraryStore.inboxDirectory, staging: staging)
         server.onReady = { [weak self, weak server] port in
             guard let self, let server, server === self.server else { return }
-            self.state = .running(address: "http://\(ip):\(port)")
+            self.port = port
+            // The network may have changed while the listener started.
+            let current = Self.currentNetwork() ?? network
+            self.state = .running(address: "http://\(current.ip):\(port)", network: current)
         }
         server.onStopped = { [weak self, weak server] reason in
             guard let self, let server, server === self.server else { return }
@@ -69,7 +109,6 @@ final class WiFiTransfer: ObservableObject {
         }
         self.server = server
         pin = server.pin
-        uploads = []
         state = .starting
         lastActivity = Date()
         server.start()
@@ -79,18 +118,90 @@ final class WiFiTransfer: ObservableObject {
         }
     }
 
-    func stop(reason: String? = nil) {
+    private func stopServer() {
         server?.stop()
         server = nil
+        port = nil
         idleTimer?.invalidate()
         idleTimer = nil
         pin = ""
         UIApplication.shared.isIdleTimerDisabled = false
         for index in uploads.indices where uploads[index].status == .receiving {
-            uploads[index].status = .failed("Stopped")
+            uploads[index].status = .failed("Connection lost")
         }
-        state = .stopped(reason: reason)
     }
+
+    // MARK: - Network
+
+    private func watchNetwork() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor in self?.networkChanged() }
+        }
+        monitor.start(queue: .main)
+        pathMonitor = monitor
+    }
+
+    private func networkChanged() {
+        apply(Self.currentNetwork())
+        // Addresses can show up a moment after the path changes (turning on Personal Hotspot, say).
+        recheck?.cancel()
+        recheck = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.apply(Self.currentNetwork())
+        }
+    }
+
+    private func apply(_ network: Network?) {
+        switch (state, network) {
+        case (.waitingForNetwork, let network?):
+            startServer(on: network)
+        case (.starting, nil), (.running, nil):
+            stopServer()
+            state = .waitingForNetwork
+        case (.running(_, let old), let network?) where old != network:
+            if let port {
+                state = .running(address: "http://\(network.ip):\(port)", network: network)
+            }
+        default:
+            break
+        }
+    }
+
+    /// Wi-Fi first (`en0`), else Personal Hotspot (`bridge100`, usually 172.20.10.1).
+    static func currentNetwork() -> Network? {
+        let addresses = ipv4Addresses()
+        if let ip = addresses["en0"] {
+            return .wifi(ip: ip)
+        }
+        if let ip = addresses.first(where: { $0.key.hasPrefix("bridge") })?.value {
+            return .hotspot(ip: ip)
+        }
+        return nil
+    }
+
+    /// IPv4 addresses by interface name, leaving out self-assigned (169.254.x.x) ones.
+    private static func ipv4Addresses() -> [String: String] {
+        var result: [String: String] = [:]
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return result }
+        defer { freeifaddrs(list) }
+        for pointer in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let interface = pointer.pointee
+            guard let address = interface.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+                  interface.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let ip = String(cString: host)
+            guard !ip.hasPrefix("169.254.") else { continue }
+            result[String(cString: interface.ifa_name)] = ip
+        }
+        return result
+    }
+
+    // MARK: - Uploads
 
     private func checkIdle() {
         guard isRunning, !uploads.contains(where: { $0.status == .receiving }) else { return }
@@ -139,23 +250,6 @@ final class WiFiTransfer: ObservableObject {
             self?.library.indexInbox()
         }
     }
-
-    /// This device's IPv4 address on Wi-Fi (`en0`).
-    static func wifiAddress() -> String? {
-        var list: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&list) == 0, let first = list else { return nil }
-        defer { freeifaddrs(list) }
-        for pointer in sequence(first: first, next: { $0.pointee.ifa_next }) {
-            let interface = pointer.pointee
-            guard let address = interface.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
-                  String(cString: interface.ifa_name) == "en0" else { continue }
-            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            if getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
-                return String(cString: host)
-            }
-        }
-        return nil
-    }
 }
 
 struct WiFiTransferView: View {
@@ -175,6 +269,8 @@ struct WiFiTransferView: View {
                 } footer: {
                     Text(reason ?? "Add songs from a computer on the same Wi-Fi network, using its web browser. No cable or account needed.")
                 }
+            case .waitingForNetwork:
+                NoNetworkGuide()
             case .starting:
                 Section {
                     HStack {
@@ -184,8 +280,8 @@ struct WiFiTransferView: View {
                             .padding(.leading, 8)
                     }
                 }
-            case .running(let address):
-                runningSections(address: address)
+            case .running(let address, let network):
+                runningSections(address: address, network: network)
             }
 
             if !transfer.uploads.isEmpty {
@@ -212,7 +308,7 @@ struct WiFiTransferView: View {
     }
 
     @ViewBuilder
-    private func runningSections(address: String) -> some View {
+    private func runningSections(address: String, network: WiFiTransfer.Network) -> some View {
         Section {
             VStack(spacing: 14) {
                 Text("On your computer, open this address in a web browser:")
@@ -243,7 +339,21 @@ struct WiFiTransferView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
         } footer: {
-            Text("Keep this screen open while files are sent. Your computer must be on the same Wi-Fi network. Wi-Fi Transfer stops when you leave this screen or after \(Int(WiFiTransfer.idleTimeout / 60)) minutes without activity.")
+            Text("\(networkHint(network)) Keep this screen open while files are sent; Wi-Fi Transfer stops when you leave it or after \(Int(WiFiTransfer.idleTimeout / 60)) minutes without activity.")
+        }
+
+        Section {
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                Label("Open Cassette Settings", systemImage: "gear")
+            }
+        } header: {
+            Text("Page won\u{2019}t open?")
+        } footer: {
+            Text("Check that the computer is on the same network, then make sure Local Network is on for Cassette in Settings. Some guest and office Wi-Fi networks block devices from reaching each other; Personal Hotspot works instead.")
         }
 
         Section {
@@ -253,6 +363,88 @@ struct WiFiTransferView: View {
                 Label("Stop Wi-Fi Transfer", systemImage: "stop.circle")
             }
         }
+    }
+}
+
+private func networkHint(_ network: WiFiTransfer.Network) -> String {
+    switch network {
+    case .wifi:
+        return "Your computer must be on the same Wi-Fi network as this \(UIDevice.current.model)."
+    case .hotspot:
+        return "Your computer must be joined to this \(UIDevice.current.model)\u{2019}s Personal Hotspot. Songs go straight from the computer and don\u{2019}t use mobile data."
+    }
+}
+
+/// Shown while there is no Wi-Fi or Personal Hotspot: how to connect. Wi-Fi Transfer starts by itself once connected.
+private struct NoNetworkGuide: View {
+    private let device = UIDevice.current.model
+
+    var body: some View {
+        Section {
+            VStack(spacing: 10) {
+                Image(systemName: "wifi.slash")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.secondary)
+                Text("Not connected to Wi-Fi")
+                    .font(.headline)
+                Text("Wi-Fi Transfer needs this \(device) and your computer on the same network. Connect in one of these ways:")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+        }
+
+        Section {
+            GuideStep(
+                number: 1,
+                title: "Join the same Wi-Fi",
+                detail: "On this \(device), open Settings \u{203A} Wi-Fi and choose the network your computer is on."
+            )
+            GuideStep(
+                number: 2,
+                title: "Or use Personal Hotspot",
+                detail: "Open Settings \u{203A} Personal Hotspot and turn on Allow Others to Join. On your computer, choose this \(device) in the Wi-Fi menu. Songs go straight across and don\u{2019}t use mobile data."
+            )
+            GuideStep(
+                number: 3,
+                title: "Or join your computer\u{2019}s hotspot",
+                detail: "If your computer shares its own hotspot, join it from Settings \u{203A} Wi-Fi on this \(device)."
+            )
+        } footer: {
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("Waiting for a connection. Wi-Fi Transfer starts by itself once you\u{2019}re connected.")
+            }
+            .padding(.top, 4)
+        }
+    }
+}
+
+private struct GuideStep: View {
+    let number: Int
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(number)")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(Color.accentColor))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.body.weight(.semibold))
+                Text(detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 }
 
