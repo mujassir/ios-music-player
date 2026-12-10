@@ -12,7 +12,7 @@ Albums from ZIP files: open a ZIP album, such as a Bandcamp download, from Files
 
 New tab bar on iPhone: Now Playing, Library, Favorites and Settings are one tap away, and search opens from any tab with your recent searches.
 
-Equalizer: choose Bass Boost, Treble Boost or Spoken Word, or set 10 bands yourself in Settings.
+Your own equalizer: set 10 bands yourself in Settings, alongside the Bass Boost, Treble Boost and Spoken Word presets.
 
 Appearance: System, Light or Dark.
 

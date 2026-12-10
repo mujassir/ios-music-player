@@ -28,23 +28,23 @@ enum WhatsNew {
             ),
             Feature(
                 symbol: "square.grid.2x2",
-                title: "New tab bar",
-                detail: "Now Playing, Library, Favorites and Settings are one tap away, with search from anywhere."
+                title: "Tabs at the bottom",
+                detail: "Library, Favorites and Settings are one tap away at the bottom of the screen, with search beside them."
             ),
             Feature(
                 symbol: "slider.vertical.3",
-                title: "Equalizer and appearance",
-                detail: "Shape the sound with presets or 10 bands, and choose Light or Dark, in Settings."
+                title: "Your own equalizer",
+                detail: "Set 10 bands yourself in Settings, alongside the Bass Boost and Spoken Word presets."
+            ),
+            Feature(
+                symbol: "circle.lefthalf.filled",
+                title: "Light or Dark",
+                detail: "Choose System, Light or Dark in Settings."
             ),
             Feature(
                 symbol: "phone.arrow.down.left",
                 title: "Picks up after calls",
                 detail: "Music carries on by itself after a call, Siri or an alarm."
-            ),
-            Feature(
-                symbol: "car.fill",
-                title: "Better CarPlay",
-                detail: "Back takes you to the folder or Favorites you\u{2019}re playing, and Now Playing has a search button for Siri."
             )
         ],
         // The App Store went from 1.3.0 to 1.4.2, so this also covers 1.4.0's highlights.
