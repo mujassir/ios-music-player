@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		08C9F4F4D12AC612054AA63A /* MoreAppsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7B7282864C003BD08C0A902 /* MoreAppsView.swift */; };
 		0901BC77E7D5E40082A6C3C9 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F152BF1446806D5C1FD3706 /* AppModel.swift */; };
 		10E0A6FC670F927FBB9ECAEC /* WiFiTransferView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FE8D6F279FC9F1E8360E03B /* WiFiTransferView.swift */; };
 		120796996F91349FBD663362 /* PlayerController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4095E58DAA6930F5C260BB4F /* PlayerController.swift */; };
@@ -34,6 +35,7 @@
 		9880408B3A0134467E03A0B3 /* MediaLibraryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4420D66FF36E2F2FDD742CAA /* MediaLibraryStore.swift */; };
 		9B1B10C4E4B6633128135416 /* WiFiTransferServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68D6193642B2740C46A80525 /* WiFiTransferServer.swift */; };
 		A0B2C19C504FD810415453D0 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = EEBCC229261A67B16FEE7415 /* PrivacyInfo.xcprivacy */; };
+		A0FECCE59073847392DD9878 /* MoreAppsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7B7282864C003BD08C0A902 /* MoreAppsView.swift */; };
 		A194513E9C2F86AB92516B64 /* MusicSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF5719091C191A0484418C2C /* MusicSearch.swift */; };
 		AD45537426DF491A93B2D1C9 /* ReviewPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 504DCC53302C1D7E53F95D22 /* ReviewPrompt.swift */; };
 		B0038C1FB67F2D00B78D6691 /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA771710AA336C90C54CE630 /* CarPlaySceneDelegate.swift */; };
@@ -108,6 +110,7 @@
 		CAAF6360E8A284CBA97C67F2 /* CassetteIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CassetteIntents.swift; sourceTree = "<group>"; };
 		DA771710AA336C90C54CE630 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
 		DF5719091C191A0484418C2C /* MusicSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicSearch.swift; sourceTree = "<group>"; };
+		E7B7282864C003BD08C0A902 /* MoreAppsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoreAppsView.swift; sourceTree = "<group>"; };
 		EEBCC229261A67B16FEE7415 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		EF5AAFA835048E2FA7063A70 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		F0A3CBE854BDB0945BAFCB10 /* CassetteMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CassetteMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -153,6 +156,7 @@
 				B0D6EAB4068BED29851D67B2 /* LibraryStore.swift */,
 				4420D66FF36E2F2FDD742CAA /* MediaLibraryStore.swift */,
 				EF5AAFA835048E2FA7063A70 /* Models.swift */,
+				E7B7282864C003BD08C0A902 /* MoreAppsView.swift */,
 				C843FB55859E2BFFDA1AAABA /* MusicPlayerApp.swift */,
 				DF5719091C191A0484418C2C /* MusicSearch.swift */,
 				4095E58DAA6930F5C260BB4F /* PlayerController.swift */,
@@ -358,6 +362,7 @@
 				7679010937D38C1D9A2F5A8D /* LibraryStore.swift in Sources */,
 				B7735740031A462D8813F83E /* MediaLibraryStore.swift in Sources */,
 				E43C4D10001A4610D736A598 /* Models.swift in Sources */,
+				A0FECCE59073847392DD9878 /* MoreAppsView.swift in Sources */,
 				5FB27F96C2400D325DFA6EC2 /* MusicPlayerApp.swift in Sources */,
 				4E15BB3B612B7612AB352CD7 /* MusicSearch.swift in Sources */,
 				120796996F91349FBD663362 /* PlayerController.swift in Sources */,
@@ -385,6 +390,7 @@
 				3083235E78097B70F7072204 /* LibraryStore.swift in Sources */,
 				9880408B3A0134467E03A0B3 /* MediaLibraryStore.swift in Sources */,
 				E770B076D008AFE5B1E70464 /* Models.swift in Sources */,
+				08C9F4F4D12AC612054AA63A /* MoreAppsView.swift in Sources */,
 				7C0508D0D98135A4B5556528 /* MusicPlayerApp.swift in Sources */,
 				A194513E9C2F86AB92516B64 /* MusicSearch.swift in Sources */,
 				EF203586411315D283B2B0D5 /* PlayerController.swift in Sources */,

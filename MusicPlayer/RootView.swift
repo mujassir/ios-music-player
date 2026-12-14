@@ -1106,6 +1106,11 @@ private struct SettingsView: View {
                         Label("What\u{2019}s New", systemImage: "sparkles")
                     }
                 }
+                NavigationLink {
+                    MoreAppsView()
+                } label: {
+                    Label("More from Mujassir", systemImage: "square.grid.2x2")
+                }
                 if let version = updates.availableVersion {
                     Button {
                         updates.openAppStore()
