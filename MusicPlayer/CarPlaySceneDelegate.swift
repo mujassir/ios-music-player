@@ -1,4 +1,5 @@
 #if os(iOS)
+import AVFoundation
 import CarPlay
 import Combine
 import Intents
@@ -6,13 +7,19 @@ import MediaPlayer
 import UIKit
 
 /// CarPlay Audio templates: Library (folders → songs), Favorites, Now Playing.
-/// Voice: Siri assistant cell (`CPAssistantCellConfiguration.playMedia`) → `INPlayMediaIntent`
+/// Voice: Siri assistant cell on the Library tab (`CPAssistantCellConfiguration.playMedia`) → `INPlayMediaIntent`
 /// via `SiriMediaHandler`.
 final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
     private var interfaceController: CPInterfaceController?
     private var libraryTemplate: CPListTemplate?
     private var favoritesTemplate: CPListTemplate?
     private var observers: Set<AnyCancellable> = []
+    /// True while templates are being pushed (see `push(_:completion:)`).
+    private var isPushing = false
+    /// Watches the output volume while CarPlay is connected (see `observeMute()`).
+    private var volumeObservation: NSKeyValueObservation?
+    /// True when muting paused the song, so unmuting should play it again.
+    private var pausedForMute = false
 
     func templateApplicationScene(
         _ templateApplicationScene: CPTemplateApplicationScene,
@@ -27,6 +34,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 self?.showNowPlayingFromSource()
             }
             observeLibrary()
+            observeMute()
         }
     }
 
@@ -44,6 +52,42 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         libraryTemplate = nil
         favoritesTemplate = nil
         observers.removeAll()
+        volumeObservation = nil
+        pausedForMute = false
+        isPushing = false
+    }
+
+    // MARK: - Mute
+
+    /// Muting in CarPlay pauses the song instead of letting it play on silently, and
+    /// unmuting plays it again. Only a song that muting paused is resumed: one the driver
+    /// paused stays paused. This relies on the car passing mute to iOS as a volume of 0.
+    @MainActor
+    private func observeMute() {
+        volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, change in
+            guard let volume = change.newValue else { return }
+            Task { @MainActor in self?.volumeChanged(to: volume) }
+        }
+        // Playing again by hand while muted means the driver wants it playing: forget the mute pause.
+        AppModel.shared.player.$isPlaying
+            .removeDuplicates()
+            .filter { $0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.pausedForMute = false }
+            .store(in: &observers)
+    }
+
+    @MainActor
+    private func volumeChanged(to volume: Float) {
+        let player = AppModel.shared.player
+        if volume <= 0 {
+            guard player.isPlaying else { return }
+            player.pause()
+            pausedForMute = true
+        } else if pausedForMute {
+            pausedForMute = false
+            if !player.isPlaying { player.play() }
+        }
     }
 
     /// Siri row that starts a “play … in Cassette” media request (steering-wheel / Hey Siri too).
@@ -66,11 +110,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         library.tabImage = UIImage(systemName: "music.note.list")
         libraryTemplate = library
 
-        let favorites = CPListTemplate(
-            title: "Favorites",
-            sections: [favoritesSection()],
-            assistantCellConfiguration: playMediaAssistant()
-        )
+        // No Siri row here: Favorites is a short list of songs to tap.
+        let favorites = CPListTemplate(title: "Favorites", sections: favoritesSections())
         favorites.tabImage = UIImage(systemName: "heart.fill")
         favoritesTemplate = favorites
 
@@ -87,7 +128,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             .sink { [weak self] _ in
                 guard let self else { return }
                 self.libraryTemplate?.updateSections(self.librarySections())
-                self.favoritesTemplate?.updateSections([self.favoritesSection()])
+                self.favoritesTemplate?.updateSections(self.favoritesSections())
             }
             .store(in: &observers)
         NotificationCenter.default.publisher(for: .cassetteVoicePlaybackStarted)
@@ -98,7 +139,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             .debounce(for: .milliseconds(500), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self else { return }
-                self.favoritesTemplate?.updateSections([self.favoritesSection()])
+                self.favoritesTemplate?.updateSections(self.favoritesSections())
             }
             .store(in: &observers)
     }
@@ -130,7 +171,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             }
         }
         items.sort { $0.text?.localizedCaseInsensitiveCompare($1.text ?? "") == .orderedAscending }
-        return [CPListSection(items: Array(items.prefix(Self.maxItems)))]
+        return pagedSections([(nil, items)], title: "Library")
     }
 
     /// A folder row with its song count (counting songs in folders inside it too).
@@ -142,7 +183,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             Task { @MainActor in
                 guard let self else { return completion() }
                 let template = self.folderTemplate(name: name, tracks: tracks, path: path)
-                self.interfaceController?.pushTemplate(template, animated: true) { _, _ in completion() }
+                self.push([template], completion: completion)
             }
         }
         return item
@@ -153,19 +194,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func folderTemplate(name: String, tracks: [Track], path: String) -> CPListTemplate {
         let level = CarPlayFolderLevel(tracks: tracks, path: path)
         if level.subfolders.isEmpty {
-            return CPListTemplate(title: name, sections: [tracksSection(level.songs)])
+            return CPListTemplate(title: name, sections: tracksSections(level.songs, title: name))
         }
-        var sections: [CPListSection] = []
         let folders = level.subfolders.map {
             folderItem(name: $0.name, tracks: $0.tracks, path: $0.path)
         }
-        sections.append(CPListSection(items: Array(folders.prefix(Self.maxItems)), header: "Folders", sectionIndexTitle: nil))
-        let room = Self.maxItems - folders.count
-        if !level.songs.isEmpty, room > 0 {
-            let songs = trackItems(level.songs, limit: room)
-            sections.append(CPListSection(items: songs, header: "Songs", sectionIndexTitle: nil))
-        }
-        return CPListTemplate(title: name, sections: sections)
+        let songs = trackItems(level.songs)
+        return CPListTemplate(title: name, sections: pagedSections([("Folders", folders), ("Songs", songs)], title: name))
     }
 
     /// A row for songs that sit directly in an added folder (not in a subfolder).
@@ -176,8 +211,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         item.handler = { [weak self] _, completion in
             Task { @MainActor in
                 guard let self else { return completion() }
-                let template = CPListTemplate(title: name, sections: [self.tracksSection(songs)])
-                self.interfaceController?.pushTemplate(template, animated: true) { _, _ in completion() }
+                let template = CPListTemplate(title: name, sections: self.tracksSections(songs, title: name))
+                self.push([template], completion: completion)
             }
         }
         return item
@@ -194,7 +229,12 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let app = AppModel.shared
         guard let controller = interfaceController,
               let track = app.player.currentTrack,
+              !isPushing,
               !(controller.topTemplate is CPNowPlayingTemplate) else { return }
+        // Connecting calls this twice (the root template appearing, and the scene becoming
+        // active). Without this, both runs pop and push the song's folder list, leaving it on
+        // the stack twice, so Back from it seems to do nothing the first time.
+        isPushing = true
         let tabBar = controller.rootTemplate as? CPTabBarTemplate
         let fromFavorites = isPlayingFavorites()
         if let tab = fromFavorites ? favoritesTemplate : libraryTemplate {
@@ -204,7 +244,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             Task { @MainActor in
                 guard let self else { return }
                 let lists = fromFavorites ? [] : self.folderTemplates(for: track)
-                self.push(lists + [CPNowPlayingTemplate.shared])
+                self.pushChain(lists + [CPNowPlayingTemplate.shared]) { [weak self] in
+                    self?.isPushing = false
+                }
             }
         }
     }
@@ -242,7 +284,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         guard !components.isEmpty else {
             // Songs directly in the added folder: the row under the folder's own name.
             let songs = CarPlayFolderLevel(tracks: rootTracks, path: "").songs
-            return [CPListTemplate(title: root.name, sections: [tracksSection(songs)])]
+            return [CPListTemplate(title: root.name, sections: tracksSections(songs, title: root.name))]
         }
         var templates: [CPTemplate] = []
         for depth in 1...components.count {
@@ -286,16 +328,35 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         )
         template.emptyViewTitleVariants = ["Ask Siri to play a song, artist or album"]
         template.emptyViewSubtitleVariants = ["Tap the row above, or say “Hey Siri, play … in Cassette”."]
-        controller.pushTemplate(template, animated: true, completion: nil)
+        push([template])
+    }
+
+    /// Pushes templates, one push at a time. A request that arrives while another is still
+    /// pushing (a second tap, or Now Playing asked for twice) is dropped: otherwise the same
+    /// list lands on the stack twice and Back has to be pressed twice to leave it.
+    @MainActor
+    private func push(_ templates: [CPTemplate], completion: @escaping () -> Void = {}) {
+        guard interfaceController != nil, !isPushing, !templates.isEmpty else {
+            completion()
+            return
+        }
+        isPushing = true
+        pushChain(templates) { [weak self] in
+            self?.isPushing = false
+            completion()
+        }
     }
 
     /// Pushes templates one after another; only the last one animates.
     @MainActor
-    private func push(_ templates: [CPTemplate]) {
-        guard let controller = interfaceController, let first = templates.first else { return }
+    private func pushChain(_ templates: [CPTemplate], done: @escaping @MainActor () -> Void) {
+        guard let controller = interfaceController, let first = templates.first else { return done() }
         let rest = Array(templates.dropFirst())
         controller.pushTemplate(first, animated: rest.isEmpty) { [weak self] _, _ in
-            Task { @MainActor in self?.push(rest) }
+            Task { @MainActor in
+                guard let self else { return done() }
+                self.pushChain(rest, done: done)
+            }
         }
     }
 
@@ -306,28 +367,72 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             completion()
             return
         }
-        controller.pushTemplate(CPNowPlayingTemplate.shared, animated: true) { _, _ in completion() }
+        push([CPNowPlayingTemplate.shared], completion: completion)
     }
 
     @MainActor
-    private func favoritesSection() -> CPListSection {
+    private func favoritesSections() -> [CPListSection] {
         // Same order and queue as the phone's Favorites list (newest liked first), so
         // next/previous step through Favorites rather than the song's folder.
-        let items = trackItems(AppModel.shared.favoriteTracks, limit: Self.maxItems, sorted: false) { track in
+        let items = trackItems(AppModel.shared.favoriteTracks, sorted: false) { track in
             AppModel.shared.playFavorites(startingAt: track)
         }
-        return section(items)
+        return pagedSections([(nil, items)], title: "Favorites")
     }
 
     @MainActor
-    func tracksSection(_ tracks: [Track]) -> CPListSection {
-        section(trackItems(tracks, limit: Self.maxItems))
+    private func tracksSections(_ tracks: [Track], title: String) -> [CPListSection] {
+        pagedSections([(nil, trackItems(tracks))], title: title)
+    }
+
+    /// Fits rows into one CarPlay list. CarPlay shows at most `maxItems` rows and silently
+    /// drops the rest, so a longer list shows `maxItems - 1` rows and ends with a "More" row
+    /// that opens the next page (which pages the same way).
+    @MainActor
+    private func pagedSections(_ groups: [(header: String?, items: [CPListItem])], title: String) -> [CPListSection] {
+        let groups = groups.filter { !$0.items.isEmpty }
+        guard !groups.isEmpty else {
+            return [CPListSection(items: [CPListItem(text: "Nothing here", detailText: nil)])]
+        }
+        let total = groups.reduce(0) { $0 + $1.items.count }
+        let room = total <= Self.maxItems ? total : Self.maxItems - 1
+
+        var page: [(header: String?, items: [CPListItem])] = []
+        var rest: [(header: String?, items: [CPListItem])] = []
+        var used = 0
+        for group in groups {
+            let take = min(group.items.count, room - used)
+            if take > 0 {
+                page.append((group.header, Array(group.items.prefix(take))))
+                used += take
+            }
+            if take < group.items.count {
+                rest.append((group.header, Array(group.items.dropFirst(take))))
+            }
+        }
+
+        if !rest.isEmpty {
+            let remaining = total - used
+            let nextPage = rest
+            let more = CPListItem(text: "More", detailText: remaining == 1 ? "1 more" : "\(remaining) more")
+            more.accessoryType = .disclosureIndicator
+            more.handler = { [weak self] _, completion in
+                Task { @MainActor in
+                    guard let self else { return completion() }
+                    let template = CPListTemplate(title: title, sections: self.pagedSections(nextPage, title: title))
+                    self.push([template], completion: completion)
+                }
+            }
+            // The More row sits at the end of the last section shown.
+            page[page.count - 1].items.append(more)
+        }
+        return page.map { Self.section($0.items, header: $0.header) }
     }
 
     @MainActor
-    private func section(_ items: [CPListItem]) -> CPListSection {
-        if items.isEmpty {
-            return CPListSection(items: [CPListItem(text: "Nothing here", detailText: nil)])
+    private static func section(_ items: [CPListItem], header: String?) -> CPListSection {
+        if let header {
+            return CPListSection(items: items, header: header, sectionIndexTitle: nil)
         }
         return CPListSection(items: items)
     }
@@ -335,13 +440,12 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     @MainActor
     private func trackItems(
         _ tracks: [Track],
-        limit: Int,
         sorted: Bool = true,
         play: @escaping @MainActor (Track) -> Void = { AppModel.shared.playSongInItsFolder($0) }
     ) -> [CPListItem] {
         let app = AppModel.shared
         let ordered = sorted ? sortedSongs(tracks, by: app.songSort, order: app.songSortOrder) : tracks
-        return ordered.prefix(limit).map { track in
+        return ordered.map { track in
             let item = CPListItem(text: track.title, detailText: track.artist)
             item.handler = { [weak self] _, completion in
                 Task { @MainActor in
@@ -353,9 +457,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
     }
 
-    /// The most rows CarPlay shows in one list (it varies by car; at least 12).
+    /// The most rows to put in one list. CarPlay's limit varies by car; one row is kept spare
+    /// (the Library tab's Siri row may count against it), so the More row is never the one cut.
     @MainActor
-    private static var maxItems: Int { max(CPListTemplate.maximumItemCount, 12) }
+    private static var maxItems: Int { max(CPListTemplate.maximumItemCount - 1, 2) }
 
     private static func songCount(_ count: Int) -> String {
         count == 1 ? "1 song" : "\(count) songs"
