@@ -28,7 +28,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         self.interfaceController = interfaceController
         Task { @MainActor in
             ReviewPrompt.carPlayConnected = true
-            configureNowPlayingButtons()
             interfaceController.setRootTemplate(makeTabBar(), animated: false) { [weak self] _, _ in
                 // Opening Cassette with a song loaded goes straight to Now Playing.
                 self?.showNowPlayingFromSource()
@@ -270,9 +269,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     }
 
     /// The Library lists leading to `track`'s folder, as the user would open them.
-    /// CarPlay allows 5 templates deep for audio apps. Keeping at most 2 folder lists leaves room
-    /// for Now Playing and its Search screen (tab bar + 2 lists + Now Playing + Search);
-    /// Back from the first kept list goes to Library.
+    /// CarPlay allows 5 templates deep for audio apps. Keeping at most 2 folder lists stays within
+    /// that (tab bar + 2 lists + Now Playing); Back from the first kept list goes to Library.
     @MainActor
     private func folderTemplates(for track: Track) -> [CPTemplate] {
         let library = AppModel.shared.library
@@ -295,41 +293,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         return Array(templates.suffix(2))
     }
 
-    // MARK: - Search (Siri)
-
-    /// CarPlay audio apps can't open Siri or a search screen themselves; the system's
-    /// "Ask Siri to play…" row is how they offer voice search. Now Playing gets a search
-    /// button that opens a list with that row.
-    @MainActor
-    private func configureNowPlayingButtons() {
-        let image = UIImage(systemName: "magnifyingglass") ?? UIImage()
-        let search = CPNowPlayingImageButton(image: image) { [weak self] _ in
-            Task { @MainActor in self?.showSiriSearch() }
-        }
-        CPNowPlayingTemplate.shared.updateNowPlayingButtons([search])
-    }
-
-    @MainActor
-    private func showSiriSearch() {
-        guard let controller = interfaceController else { return }
-        // Audio apps may go 5 templates deep. When Now Playing is already that deep, go to
-        // the Library tab instead: its top row is the same Siri row.
-        if controller.templates.count >= 5 {
-            if let tabBar = controller.rootTemplate as? CPTabBarTemplate, let library = libraryTemplate {
-                tabBar.select(library)
-            }
-            controller.popToRootTemplate(animated: true, completion: nil)
-            return
-        }
-        let template = CPListTemplate(
-            title: "Search",
-            sections: [],
-            assistantCellConfiguration: playMediaAssistant()
-        )
-        template.emptyViewTitleVariants = ["Ask Siri to play a song, artist or album"]
-        template.emptyViewSubtitleVariants = ["Tap the row above, or say “Hey Siri, play … in Cassette”."]
-        push([template])
-    }
+    // MARK: - Navigation
 
     /// Pushes templates, one push at a time. A request that arrives while another is still
     /// pushing (a second tap, or Now Playing asked for twice) is dropped: otherwise the same

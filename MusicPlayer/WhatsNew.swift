@@ -52,7 +52,7 @@ enum WhatsNew {
             Feature(
                 symbol: "car.fill",
                 title: "Better CarPlay",
-                detail: "Back takes you to the folder or Favorites you\u{2019}re playing, and Now Playing has a search button for Siri."
+                detail: "Back takes you to the folder or Favorites you\u{2019}re playing."
             )
         ],
         "1.4.0": [

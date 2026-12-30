@@ -12,7 +12,7 @@ More from Mujassir: find the developer's other apps, RunCheck and Offload, in Se
 
 ## App Review notes
 
-Same as 1.4.3 (see release-1.4.3.md), plus:
+Same as 1.4.3 (see release-1.4.3.md), but leave out item (b) of 1.4.2, the CarPlay Now Playing search button, and its mention in What's New: it was removed on `feature/carplay-improvements` after 1.4.4 (1) was uploaded (the Siri row at the top of the CarPlay Library tab stays). Build 2 (30 December 2026, from `feature/carplay-improvements`) has it removed. Plus:
 
 NEW IN 1.4.4
 a) More from Mujassir (Settings > About > More from Mujassir) lists the developer's other two apps, RunCheck and Offload. Tapping one shows its page in Apple's in-app App Store sheet (StoreKit SKStoreProductViewController); if the page can't load, it opens the App Store app. There are no links to other stores and no incentives, and Cassette sends nothing anywhere.
