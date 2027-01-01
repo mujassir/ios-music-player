@@ -11,6 +11,8 @@ import Foundation
 enum ReviewPrompt {
     static let requiredDays = 5
     static let requiredSongs = 20
+    /// Different days of use before Settings shows the Rate Cassette row.
+    static let rateRowRequiredDays = 3
     static let songListenThreshold: TimeInterval = 30
 
     /// Set by the CarPlay scene while a car is connected.
@@ -50,6 +52,8 @@ enum ReviewPrompt {
     }
 
     static var activeDays: Int { defaults.stringArray(forKey: daysKey)?.count ?? 0 }
+    /// Whether Settings shows the Rate Cassette row. Separate from the automatic prompt below.
+    static var showsRateRow: Bool { activeDays >= rateRowRequiredDays }
     static var songsPlayed: Int { defaults.integer(forKey: songsKey) }
 
     private static var currentVersion: String {

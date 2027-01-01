@@ -301,8 +301,10 @@ struct RootView: View {
             await updates.check()
         }
         .onChange(of: scenePhase) { old, phase in
-            guard phase == .active, old == .background else { return }
+            guard phase == .active else { return }
+            // Coming back usually passes through .inactive, so count on every activation (once per day).
             ReviewPrompt.recordActiveDay()
+            guard old == .background else { return }
             Task { await updates.check() }
         }
         .sheet(isPresented: $showWhatsNew, onDismiss: { WhatsNew.markSeen() }) {
@@ -1019,6 +1021,8 @@ private struct SettingsView: View {
     @ObservedObject var updates: UpdateChecker
     @State private var checkingForUpdates = false
     @State private var updateStatus: String?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var showsRateRow = false
     var chooseFolder: () -> Void
     var showReset: () -> Void
     var showWhatsNew: () -> Void
@@ -1101,6 +1105,11 @@ private struct SettingsView: View {
 
             Section("About") {
                 LabeledContent("Version", value: versionText)
+                if showsRateRow {
+                    Link(destination: UpdateChecker.writeReviewURL) {
+                        Label("Rate Cassette", systemImage: "star")
+                    }
+                }
                 if !WhatsNew.currentFeatures.isEmpty {
                     Button(action: showWhatsNew) {
                         Label("What\u{2019}s New", systemImage: "sparkles")
@@ -1134,9 +1143,6 @@ private struct SettingsView: View {
                     }
                     .disabled(checkingForUpdates)
                 }
-                Link(destination: UpdateChecker.writeReviewURL) {
-                    Label("Rate Cassette", systemImage: "star")
-                }
                 if let url = URL(string: "https://mujassir.com/cassette/support") {
                     Link(destination: url) {
                         Label("Support & Feedback", systemImage: "questionmark.circle")
@@ -1150,6 +1156,13 @@ private struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        .onAppear { showsRateRow = ReviewPrompt.showsRateRow }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            // Count today first (it only counts once), so the row is right if Settings was left open.
+            ReviewPrompt.recordActiveDay()
+            showsRateRow = ReviewPrompt.showsRateRow
+        }
     }
 
     private func checkForUpdates() async {
