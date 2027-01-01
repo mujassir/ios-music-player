@@ -1219,7 +1219,7 @@ private struct AboveBottomBar: ViewModifier {
     }
 }
 
-/// iPhone bottom bar: the tab buttons in one glass panel. Now Playing is its own tab.
+/// iPhone bottom bar: a search button, then the tab buttons in one glass panel. Now Playing is its own tab.
 private struct PhoneBottomBar: View {
     @EnvironmentObject private var app: AppModel
     @Environment(\.colorScheme) private var colorScheme
@@ -1230,14 +1230,6 @@ private struct PhoneBottomBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 0) {
-                ForEach(tabs, id: \.self) { tab in
-                    tabButton(tab)
-                }
-            }
-            .padding(4)
-            .modifier(BarGlass(cornerRadius: 31, shadowOpacity: colorScheme == .dark ? 0.5 : 0.12))
-
             // Search the whole library from any tab.
             Button(action: onSearch) {
                 Image(systemName: "magnifyingglass")
@@ -1249,6 +1241,14 @@ private struct PhoneBottomBar: View {
             .buttonStyle(.plain)
             .modifier(BarGlass(cornerRadius: 31, shadowOpacity: colorScheme == .dark ? 0.5 : 0.12))
             .accessibilityLabel("Search")
+
+            HStack(spacing: 0) {
+                ForEach(tabs, id: \.self) { tab in
+                    tabButton(tab)
+                }
+            }
+            .padding(4)
+            .modifier(BarGlass(cornerRadius: 31, shadowOpacity: colorScheme == .dark ? 0.5 : 0.12))
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 2)
