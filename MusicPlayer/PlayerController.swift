@@ -1,6 +1,9 @@
 import AVFoundation
+import Accelerate
 import MediaPlayer
+import MediaToolbox
 import Foundation
+import os
 
 #if os(iOS)
 import UIKit
@@ -27,27 +30,179 @@ enum EQPreset: String, Codable, CaseIterable, Identifiable {
     case bassBoost
     case trebleBoost
     case spokenWord
-    case flat
+    case custom
 
     var id: String { rawValue }
 
+    /// Built-in presets, shown before Custom.
+    static var presets: [EQPreset] { [.off, .bassBoost, .trebleBoost, .spokenWord] }
+
     var title: String {
         switch self {
-        case .off: return "Off"
+        case .off: return "Default"
         case .bassBoost: return "Bass Boost"
         case .trebleBoost: return "Treble Boost"
         case .spokenWord: return "Spoken Word"
-        case .flat: return "Flat"
+        case .custom: return "Custom"
         }
     }
 
-    /// Gains in dB for a 3-band EQ (low / mid / high).
-    var gains: (Float, Float, Float) {
+    /// Gains in dB for each of `Equalizer.frequencies`. Custom uses the saved bands instead.
+    var bandGains: [Float] {
         switch self {
-        case .off, .flat: return (0, 0, 0)
-        case .bassBoost: return (6, 0, -1)
-        case .trebleBoost: return (-1, 0, 5)
-        case .spokenWord: return (-2, 3, 4)
+        case .off, .custom: return Array(repeating: 0, count: Equalizer.frequencies.count)
+        case .bassBoost: return [6, 5, 4, 2, 0.5, 0, 0, 0, 0, 0]
+        case .trebleBoost: return [0, 0, 0, 0, 0, 0.5, 1.5, 3, 5, 6]
+        case .spokenWord: return [-4, -3, -1.5, 0, 1.5, 3, 4, 3, 1, 0]
+        }
+    }
+}
+
+/// A 10-band graphic equalizer applied to every song through an audio processing tap.
+/// Gains are set from the main thread and read on the audio thread under a lock.
+enum Equalizer {
+    static let frequencies: [Float] = [32, 64, 125, 250, 500, 1_000, 2_000, 4_000, 8_000, 16_000]
+    static let range: ClosedRange<Float> = -12...12
+
+    struct State {
+        var gains: [Float] = Array(repeating: 0, count: Equalizer.frequencies.count)
+        var enabled = false
+        var version = 0
+    }
+
+    static let state = OSAllocatedUnfairLock(initialState: State())
+
+    static func set(gains: [Float], enabled: Bool) {
+        state.withLock {
+            $0.gains = gains
+            $0.enabled = enabled
+            $0.version += 1
+        }
+    }
+
+    /// An audio mix that runs the equalizer on the asset's first audio track.
+    static func audioMix(for asset: AVAsset) async -> AVAudioMix? {
+        guard let track = try? await asset.loadTracks(withMediaType: .audio).first else { return nil }
+        var callbacks = MTAudioProcessingTapCallbacks(
+            version: kMTAudioProcessingTapCallbacksVersion_0,
+            clientInfo: nil,
+            init: tapInit,
+            finalize: tapFinalize,
+            prepare: tapPrepare,
+            unprepare: nil,
+            process: tapProcess
+        )
+        var tap: MTAudioProcessingTap?
+        let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
+        guard status == noErr, let tap else { return nil }
+        let parameters = AVMutableAudioMixInputParameters(track: track)
+        parameters.audioTapProcessor = tap
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = [parameters]
+        return mix
+    }
+
+    /// Per-tap filter state, owned by the tap and used only on the audio thread.
+    final class TapContext {
+        var sampleRate: Double = 44_100
+        var supported = false
+        var version = -1
+        var enabled = false
+        var preGain: Float = 1
+        var setup: vDSP_biquad_Setup?
+        var delays: [[Float]] = []
+        var scratch: [Float] = []
+
+        deinit {
+            if let setup { vDSP_biquad_DestroySetup(setup) }
+        }
+
+        func refresh(channels: Int) {
+            let current = Equalizer.state.withLock { $0 }
+            guard current.version != version || delays.count != channels else { return }
+            version = current.version
+            enabled = current.enabled && current.gains.contains { $0 != 0 }
+            if let setup { vDSP_biquad_DestroySetup(setup) }
+            setup = nil
+            guard enabled else { return }
+            var coefficients: [Double] = []
+            for (frequency, gain) in zip(Equalizer.frequencies, current.gains) {
+                coefficients += Equalizer.peaking(frequency: Double(frequency), gain: Double(gain), sampleRate: sampleRate)
+            }
+            setup = vDSP_biquad_CreateSetup(coefficients, vDSP_Length(Equalizer.frequencies.count))
+            let sections = Equalizer.frequencies.count
+            if delays.count != channels {
+                delays = Array(repeating: Array(repeating: 0, count: 2 * sections + 2), count: channels)
+            }
+            // Leave headroom for boosts so loud songs don't clip.
+            let maxBoost = current.gains.max() ?? 0
+            preGain = maxBoost > 0 ? powf(10, -maxBoost * 0.6 / 20) : 1
+        }
+    }
+
+    /// RBJ peaking filter, one octave wide, as vDSP biquad coefficients (b0, b1, b2, a1, a2).
+    static func peaking(frequency: Double, gain: Double, sampleRate: Double) -> [Double] {
+        guard gain != 0, frequency < sampleRate * 0.45 else { return [1, 0, 0, 0, 0] }
+        let a = pow(10, gain / 40)
+        let w0 = 2 * Double.pi * frequency / sampleRate
+        let alpha = sin(w0) / (2 * 1.41)
+        let cosW0 = cos(w0)
+        let a0 = 1 + alpha / a
+        return [
+            (1 + alpha * a) / a0,
+            (-2 * cosW0) / a0,
+            (1 - alpha * a) / a0,
+            (-2 * cosW0) / a0,
+            (1 - alpha / a) / a0
+        ]
+    }
+}
+
+private func tapInit(_ tap: MTAudioProcessingTap, _ clientInfo: UnsafeMutableRawPointer?, _ storageOut: UnsafeMutablePointer<UnsafeMutableRawPointer?>) {
+    storageOut.pointee = Unmanaged.passRetained(Equalizer.TapContext()).toOpaque()
+}
+
+private func tapFinalize(_ tap: MTAudioProcessingTap) {
+    Unmanaged<Equalizer.TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release()
+}
+
+private func tapPrepare(_ tap: MTAudioProcessingTap, _ maxFrames: CMItemCount, _ format: UnsafePointer<AudioStreamBasicDescription>) {
+    let context = Unmanaged<Equalizer.TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+    let asbd = format.pointee
+    context.sampleRate = asbd.mSampleRate
+    context.supported = asbd.mFormatID == kAudioFormatLinearPCM
+        && asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        && asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
+        && asbd.mBitsPerChannel == 32
+    context.scratch = Array(repeating: 0, count: Int(maxFrames))
+    context.version = -1
+    context.delays = []
+}
+
+private func tapProcess(
+    _ tap: MTAudioProcessingTap,
+    _ frameCount: CMItemCount,
+    _ flags: MTAudioProcessingTapFlags,
+    _ bufferList: UnsafeMutablePointer<AudioBufferList>,
+    _ framesOut: UnsafeMutablePointer<CMItemCount>,
+    _ flagsOut: UnsafeMutablePointer<MTAudioProcessingTapFlags>
+) {
+    guard MTAudioProcessingTapGetSourceAudio(tap, frameCount, bufferList, flagsOut, nil, framesOut) == noErr else { return }
+    let context = Unmanaged<Equalizer.TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+    guard context.supported else { return }
+    let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
+    context.refresh(channels: buffers.count)
+    guard context.enabled, let setup = context.setup else { return }
+    var preGain = context.preGain
+    for (channel, buffer) in buffers.enumerated() where channel < context.delays.count {
+        guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+        let frames = min(Int(buffer.mDataByteSize) / MemoryLayout<Float>.size, context.scratch.count)
+        guard frames > 0 else { continue }
+        context.scratch.withUnsafeMutableBufferPointer { scratch in
+            vDSP_vsmul(data, 1, &preGain, scratch.baseAddress!, 1, vDSP_Length(frames))
+            context.delays[channel].withUnsafeMutableBufferPointer { delay in
+                vDSP_biquad(setup, delay.baseAddress!, scratch.baseAddress!, 1, data, 1, vDSP_Length(frames))
+            }
         }
     }
 }
@@ -67,10 +222,36 @@ final class PlayerController: ObservableObject {
     @Published var shuffle = false
     @Published var repeatMode: RepeatMode = .off
     @Published var isScrubbing = false
-    @Published var listeningMode: ListeningMode = .music
+    /// Music or Audiobook for every song. New installs start in Audiobook; the user's choice
+    /// is saved and stays until they change it.
+    @Published var listeningMode: ListeningMode = ListeningMode(
+        rawValue: UserDefaults.standard.string(forKey: PlayerController.listeningModeKey) ?? ""
+    ) ?? .audiobook {
+        didSet { UserDefaults.standard.set(listeningMode.rawValue, forKey: Self.listeningModeKey) }
+    }
+    static let listeningModeKey = "MusicPlayer.ListeningMode"
     @Published var playbackRate: Float = 1.0
     @Published var eqPreset: EQPreset = .off {
-        didSet { UserDefaults.standard.set(eqPreset.rawValue, forKey: Self.eqKey) }
+        didSet {
+            UserDefaults.standard.set(eqPreset.rawValue, forKey: Self.eqKey)
+            applyEqualizer()
+        }
+    }
+    /// The bands used by the Custom preset, in dB.
+    @Published var customEQGains: [Float] = Array(repeating: 0, count: Equalizer.frequencies.count) {
+        didSet {
+            UserDefaults.standard.set(customEQGains, forKey: Self.customEQKey)
+            if eqPreset == .custom { applyEqualizer() }
+        }
+    }
+
+    /// The gains the equalizer is using now.
+    var activeEQGains: [Float] {
+        eqPreset == .custom ? customEQGains : eqPreset.bandGains
+    }
+
+    private func applyEqualizer() {
+        Equalizer.set(gains: activeEQGains, enabled: eqPreset != .off)
     }
     @Published var gaplessEnabled = true {
         didSet { UserDefaults.standard.set(gaplessEnabled, forKey: Self.gaplessKey) }
@@ -85,6 +266,15 @@ final class PlayerController: ObservableObject {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
+    #if os(iOS)
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
+    #endif
+    /// Whether the user wants audio playing. Unlike `isPlaying`, an interruption
+    /// (call, Siri, alarm) or a stall doesn't change it; only play and pause do.
+    private var wantsPlayback = false
+    /// Set when an interruption begins while the user wants playback, so it can resume when it ends.
+    private var resumeAfterInterruption = false
     private var didRestore = false
     private var sleepTask: Task<Void, Never>?
     private var fadeTask: Task<Void, Never>?
@@ -95,9 +285,15 @@ final class PlayerController: ObservableObject {
         self.library = library
         self.mediaLibrary = mediaLibrary
         self.bookProgress = bookProgress
+        if let gains = UserDefaults.standard.array(forKey: Self.customEQKey) as? [Float],
+           gains.count == Equalizer.frequencies.count {
+            customEQGains = gains
+        }
+        // An unknown value (such as the removed "flat") falls back to Default.
         if let raw = UserDefaults.standard.string(forKey: Self.eqKey), let preset = EQPreset(rawValue: raw) {
             eqPreset = preset
         }
+        applyEqualizer()
         if UserDefaults.standard.object(forKey: Self.gaplessKey) != nil {
             gaplessEnabled = UserDefaults.standard.bool(forKey: Self.gaplessKey)
         }
@@ -109,6 +305,9 @@ final class PlayerController: ObservableObject {
         MPNowPlayingInfoCenter.default().playbackState = .stopped
         #endif
         observePlayback()
+        #if os(iOS)
+        observeAudioSession()
+        #endif
     }
 
     var currentTrack: Track? {
@@ -137,8 +336,11 @@ final class PlayerController: ObservableObject {
         queue = restored
         shuffle = resume.shuffle
         repeatMode = resume.repeatMode
-        listeningMode = resume.listeningMode ?? .music
-        playbackRate = resume.playbackRate ?? 1
+        // Earlier versions saved the mode only with the resume state; carry it over once.
+        if UserDefaults.standard.string(forKey: Self.listeningModeKey) == nil, let saved = resume.listeningMode {
+            listeningMode = saved
+        }
+        playbackRate = listeningMode == .audiobook ? (resume.playbackRate ?? 1) : 1
         let index = restored.indices.contains(resume.index) ? resume.index : 0
         #if os(macOS)
         load(index: index, autoplay: true, time: resume.time)
@@ -176,6 +378,7 @@ final class PlayerController: ObservableObject {
 
     func play() {
         guard currentTrack != nil else { return }
+        wantsPlayback = true
         configureSession()
         player.rate = effectiveRate
         updateNowPlaying(rate: Double(effectiveRate))
@@ -184,6 +387,8 @@ final class PlayerController: ObservableObject {
     }
 
     func pause() {
+        wantsPlayback = false
+        resumeAfterInterruption = false
         player.pause()
         updateNowPlaying(rate: 0)
         persistBookProgress()
@@ -193,6 +398,8 @@ final class PlayerController: ObservableObject {
 
     func clear() {
         cancelSleepTimer()
+        wantsPlayback = false
+        resumeAfterInterruption = false
         player.pause()
         player.replaceCurrentItem(with: nil)
         queue = []
@@ -201,45 +408,29 @@ final class PlayerController: ObservableObject {
         duration = 0
         isScrubbing = false
         isPlaying = false
-        listeningMode = .music
         playbackRate = 1.0
         updateNowPlaying(rate: 0)
         UserDefaults.standard.removeObject(forKey: Self.resumeKey)
         publishWidgetSnapshot()
     }
 
+    /// Next song (next chapter in audiobook mode). Skipping 30 s has its own button.
     func next() {
-        if listeningMode == .audiobook {
-            skipForward()
-            return
-        }
         guard !queue.isEmpty, let index = currentIndex else { return }
+        // The last song wraps round to the first.
         load(index: (index + 1) % queue.count, autoplay: true, time: 0)
     }
 
+    /// Restarts the song after 3 s, otherwise goes to the previous one (chapter in audiobook
+    /// mode). Skipping back 15 s has its own button.
     func previous() {
-        if listeningMode == .audiobook {
-            if currentTime > 3 {
-                skipBackward()
-            } else if let index = currentIndex, index > 0 {
-                load(index: index - 1, autoplay: true, time: 0)
-            } else {
-                skipBackward()
-            }
-            return
-        }
         if currentTime > 3 {
             seek(to: 0)
             return
         }
         guard let index = currentIndex, !queue.isEmpty else { return }
-        if index > 0 {
-            load(index: index - 1, autoplay: true, time: 0)
-        } else if repeatMode == .all {
-            load(index: queue.count - 1, autoplay: true, time: 0)
-        } else {
-            seek(to: 0)
-        }
+        // The first song wraps round to the last.
+        load(index: (index - 1 + queue.count) % queue.count, autoplay: true, time: 0)
     }
 
     func skipForward() {
@@ -306,6 +497,9 @@ final class PlayerController: ObservableObject {
         } else {
             playbackRate = 1.0
             player.rate = isPlaying ? 1.0 : 0
+            if eqPreset == .spokenWord {
+                eqPreset = .off
+            }
         }
         refreshRemoteCommands()
         if isPlaying {
@@ -420,6 +614,7 @@ final class PlayerController: ObservableObject {
             queue.remove(at: index)
             if queue.isEmpty {
                 currentIndex = nil
+                wantsPlayback = false
                 player.replaceCurrentItem(with: nil)
                 publishWidgetSnapshot()
                 return
@@ -437,13 +632,19 @@ final class PlayerController: ObservableObject {
             item.audioTimePitchAlgorithm = .spectral
         }
         player.replaceCurrentItem(with: item)
+        Task { [weak item] in
+            guard let item, let mix = await Equalizer.audioMix(for: item.asset) else { return }
+            item.audioMix = mix
+        }
         if time > 0 {
             player.seek(to: CMTime(seconds: time, preferredTimescale: 600))
         }
+        wantsPlayback = autoplay
         if autoplay {
             configureSession()
             player.rate = effectiveRate
         } else {
+            resumeAfterInterruption = false
             player.pause()
         }
         updateNowPlaying(rate: autoplay ? Double(effectiveRate) : 0)
@@ -555,6 +756,78 @@ final class PlayerController: ObservableObject {
     }
 
     #if os(iOS)
+    /// iOS pauses the player for calls, Siri, alarms and other apps' audio, but
+    /// never resumes it: the app has to (#29). Also pauses when headphones or a
+    /// Bluetooth device disconnect, so music doesn't move to the speaker.
+    private func observeAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: session,
+            queue: .main
+        ) { [weak self] notification in
+            let info = notification.userInfo ?? [:]
+            guard let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+            let rawReason = info[AVAudioSessionInterruptionReasonKey] as? UInt
+            let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            self?.handleInterruption(
+                type,
+                reason: rawReason.flatMap(AVAudioSession.InterruptionReason.init(rawValue:)),
+                options: AVAudioSession.InterruptionOptions(rawValue: rawOptions)
+            )
+        }
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: session,
+            queue: .main
+        ) { [weak self] notification in
+            guard let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  AVAudioSession.RouteChangeReason(rawValue: rawReason) == .oldDeviceUnavailable else { return }
+            self?.handleOutputDeviceLost()
+        }
+    }
+
+    private func handleInterruption(
+        _ type: AVAudioSession.InterruptionType,
+        reason: AVAudioSession.InterruptionReason?,
+        options: AVAudioSession.InterruptionOptions
+    ) {
+        switch type {
+        case .began:
+            // A "began" for an app that was suspended is stale: nothing was interrupted while it played.
+            if reason == .appWasSuspended { return }
+            resumeAfterInterruption = wantsPlayback
+            guard wantsPlayback else { return }
+            updateNowPlaying(rate: 0)
+            persistBookProgress()
+            persist()
+            publishWidgetSnapshot()
+        case .ended:
+            // Resume only if it was playing when the interruption began, the user
+            // hasn't paused since, and iOS says to. iOS leaves out .shouldResume when
+            // another app took over the audio (a video, a VoIP app), and then the
+            // music stays paused, as Apple's guidelines ask.
+            let resume = resumeAfterInterruption && wantsPlayback && options.contains(.shouldResume)
+            resumeAfterInterruption = false
+            if resume {
+                play()
+            } else if wantsPlayback, player.timeControlStatus == .paused {
+                // Staying paused: make the app, lock screen and widget agree.
+                pause()
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleOutputDeviceLost() {
+        // AVPlayer pauses by itself here; record it as a pause so the controls
+        // show it, and a later interruption ending doesn't restart the music.
+        guard wantsPlayback else { return }
+        pause()
+    }
+
     private func configureRemoteCommands() {
         refreshRemoteCommands()
         let center = MPRemoteCommandCenter.shared()
@@ -690,6 +963,7 @@ final class PlayerController: ObservableObject {
 
     private static let resumeKey = "MusicPlayer.Resume"
     private static let eqKey = "MusicPlayer.EQPreset"
+    private static let customEQKey = "MusicPlayer.CustomEQGains"
     private static let gaplessKey = "MusicPlayer.Gapless"
 }
 

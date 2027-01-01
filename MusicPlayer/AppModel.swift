@@ -19,6 +19,8 @@ final class AppModel: ObservableObject {
     }
 
     private var cancellables = Set<AnyCancellable>()
+    /// The last song counted towards the rating prompt, so each play counts once.
+    private var countedTrackID: Track.ID?
 
     private init() {
         songSort = UserDefaults.standard.string(forKey: Self.songSortKey).flatMap(SongSort.init(rawValue:)) ?? .modified
@@ -42,6 +44,11 @@ final class AppModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        ReviewPrompt.recordActiveDay()
+        player.$currentTime
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] time in self?.countSongIfListened(time) }
+            .store(in: &cancellables)
         favorites.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -50,6 +57,15 @@ final class AppModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+    }
+
+    /// Counts a song for the rating prompt once it has played for a while.
+    private func countSongIfListened(_ time: TimeInterval) {
+        guard time >= ReviewPrompt.songListenThreshold,
+              let id = player.currentTrack?.id, id != countedTrackID else { return }
+        countedTrackID = id
+        ReviewPrompt.recordSongPlayed()
+        ReviewPrompt.recordActiveDay()
     }
 
     /// Folder tracks plus Media Library tracks when enabled.

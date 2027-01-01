@@ -22,6 +22,18 @@
 				<string>public.aiff-audio</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>ZIP Archive</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.pkware.zip-archive</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
@@ -51,6 +63,8 @@
 	<true/>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Cassette can play songs already on this iPhone when you allow access. Music stays on your device.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>In Wi-Fi Transfer, Cassette receives songs that a computer on this network sends from its web browser.</string>
 	<key>NSSiriUsageDescription</key>
 	<string>Siri can find and play songs, folders, albums and artists from your Cassette library.</string>
 	<key>UIApplicationSceneManifest</key>

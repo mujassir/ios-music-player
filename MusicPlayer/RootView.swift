@@ -1,11 +1,151 @@
+import StoreKit
 import SwiftUI
 
 #if os(iOS)
+import AVKit
 import UIKit
 import UniformTypeIdentifiers
 #elseif os(macOS)
 import AppKit
 #endif
+
+/// The app's colour scheme: follow the system, or always light or dark.
+enum AppAppearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    static let storageKey = "appearance"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    #if os(iOS)
+    var interfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .system: .unspecified
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+    #elseif os(macOS)
+    /// On the Mac the whole app follows, the menu bar panel included.
+    @MainActor
+    func apply() {
+        NSApp.appearance = switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+    #endif
+}
+
+/// Applies the saved appearance at launch and whenever it changes. On iPhone and iPad it is
+/// set on the view's window, so sheets, alerts and menus follow; CarPlay is left alone.
+struct AppearanceApplier: ViewModifier {
+    @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.background(WindowStyleSetter(style: appearance.interfaceStyle))
+        #else
+        content
+            .onAppear { appearance.apply() }
+            .onChange(of: appearance) { _, value in value.apply() }
+        #endif
+    }
+}
+
+#if os(iOS)
+/// Sets `overrideUserInterfaceStyle` on the window it is placed in, as soon as it joins one.
+private struct WindowStyleSetter: UIViewRepresentable {
+    var style: UIUserInterfaceStyle
+
+    func makeUIView(context: Context) -> StyleView {
+        let view = StyleView()
+        view.isUserInteractionEnabled = false
+        view.style = style
+        return view
+    }
+
+    func updateUIView(_ view: StyleView, context: Context) {
+        view.style = style
+    }
+
+    final class StyleView: UIView {
+        var style: UIUserInterfaceStyle = .unspecified {
+            didSet { window?.overrideUserInterfaceStyle = style }
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            window?.overrideUserInterfaceStyle = style
+        }
+    }
+}
+#endif
+
+#if os(iOS)
+/// A tall segmented switch for System, Light and Dark (the system segmented control
+/// can't be made taller). System is the default.
+private struct AppearanceSwitch: View {
+    @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
+    @Namespace private var selection
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(AppAppearance.allCases) { option in
+                Button {
+                    withAnimation(.snappy(duration: 0.25)) { appearance = option }
+                } label: {
+                    Text(option.title)
+                        .font(.subheadline.weight(appearance == option ? .semibold : .regular))
+                        .foregroundStyle(appearance == option ? Color.primary : Color.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background {
+                            if appearance == option {
+                                Capsule()
+                                    .fill(Color(uiColor: .systemBackground))
+                                    .shadow(color: .black.opacity(0.1), radius: 3, y: 1)
+                                    .matchedGeometryEffect(id: "selected", in: selection)
+                            }
+                        }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(option.title)
+                .accessibilityAddTraits(appearance == option ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(
+            Capsule()
+                .fill(Color(uiColor: .tertiarySystemFill))
+        )
+    }
+}
+#endif
+
+/// A picker for the app's appearance (System, Light, Dark).
+struct AppearancePicker: View {
+    @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
+
+    var body: some View {
+        Picker(selection: $appearance) {
+            ForEach(AppAppearance.allCases) { option in
+                Text(option.title).tag(option)
+            }
+        } label: {
+            Label("Appearance", systemImage: "circle.lefthalf.filled")
+        }
+    }
+}
 
 struct RootView: View {
     @EnvironmentObject private var app: AppModel
@@ -15,11 +155,14 @@ struct RootView: View {
     @State private var query = ""
     @State private var searchPresented = false
     @State private var selectedSearchIndex = 0
+    @State private var recentSearches: [String] =
+        UserDefaults.standard.stringArray(forKey: "MusicPlayer.RecentSearches") ?? []
     #if os(macOS)
     @StateObject private var searchKeys = LibrarySearchKeys()
     #endif
     @State private var didOpenRestoredFolder = false
     @State private var showPlayer = false
+    @Environment(\.requestReview) private var requestReview
     @State private var showFolderPicker = false
     @State private var showResetConfirmation = false
     @State private var columnVisibility = NavigationSplitViewVisibility.automatic
@@ -27,7 +170,23 @@ struct RootView: View {
     @State private var sidebarBeforeSearch: String?
     @StateObject private var updates = UpdateChecker.shared
     @Environment(\.scenePhase) private var scenePhase
+    @State private var showWhatsNew = false
+    @State private var showWiFiTransfer = false
+    /// iPhone only: the selected bottom tab and the Library tab's pushed folders.
+    @State private var selectedTab: AppTab = .library
+    @State private var libraryPath: [String] = []
+    @State private var keyboardVisible = false
+    @State private var bottomBarHeight: CGFloat = 0
     #endif
+
+    /// iPhone uses a bottom tab bar; iPad and Mac keep the split view.
+    private var usesTabs: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
 
     private var libraryIsEmpty: Bool {
         app.library.folders.isEmpty
@@ -42,40 +201,116 @@ struct RootView: View {
             if libraryIsEmpty {
                 WelcomeView(
                     chooseFolder: chooseFolder,
+                    openWiFiTransfer: {
+                        #if os(iOS)
+                        showWiFiTransfer = true
+                        #endif
+                    },
                     useOnDeviceLibrary: {
                         Task {
                             await app.mediaLibrary.requestAccessAndLoad()
                             if app.mediaLibrary.isEnabled {
                                 selectedSidebarID = SidebarSpecial.onThisPhone.rawValue
+                                #if os(iOS)
+                                if !app.mediaLibrary.tracks.isEmpty {
+                                    selectedTab = .onPhone
+                                }
+                                #endif
                             }
                         }
                     }
                 )
             } else {
-                libraryShell
+                mainContent
+                    .onAppear {
+                        guard !didOpenRestoredFolder else { return }
+                        didOpenRestoredFolder = true
+                        if let track = app.player.currentTrack {
+                            showFolder(for: track)
+                        }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .musicPlayerFocusSearch)) { _ in
+                        focusSearch()
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .musicPlayerShowNowPlaying)) { _ in
+                        openPlayer()
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .musicPlayerRevealTrack)) { note in
+                        guard let id = note.object as? UUID,
+                              let track = app.allTracks.first(where: { $0.id == id }) else { return }
+                        showFolder(for: track)
+                    }
             }
+        }
+        .alert("Reset your library?", isPresented: $showResetConfirmation) {
+            Button("Reset", role: .destructive, action: resetLibrary)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All folders and songs are removed from Cassette. Your music files are not deleted. You can add folders again at any time.")
         }
         .sheet(isPresented: $showPlayer) {
             NowPlayingView()
                 .environmentObject(app)
                 .modifier(PageSizedSheet())
         }
+        // Back in the library after Now Playing: a calm moment to maybe ask for a rating.
+        .onChange(of: showPlayer) { _, shown in
+            if !shown { askForReviewIfAppropriate() }
+        }
         #if os(iOS)
+        .onChange(of: selectedTab) { old, new in
+            if new == .library, old != .library { askForReviewIfAppropriate() }
+        }
+        .onChange(of: libraryPath) { old, new in
+            if new.count < old.count { askForReviewIfAppropriate() }
+        }
         .background {
             FolderPickerPresenter(isPresented: $showFolderPicker) { urls in
                 app.library.add(urls: urls)
             }
         }
         .onOpenURL { url in
+            // Songs, or a ZIP album (a Bandcamp download, say), from Files, Safari or the share sheet.
             app.library.importAudioFiles([url])
         }
+        .sheet(isPresented: $showWiFiTransfer) {
+            NavigationStack {
+                WiFiTransferView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showWiFiTransfer = false }
+                        }
+                    }
+            }
+            .environmentObject(app)
+        }
+        .overlay(alignment: .top) {
+            if let progress = app.library.importProgress {
+                ImportProgressBanner(progress: progress, message: app.library.statusMessage)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.default, value: app.library.importProgress == nil)
         // App Store update check: at most once a day, on launch and when coming back to the app.
-        .task { await updates.check() }
+        .task {
+            // What's New first, once per updated version; the update alert waits for it.
+            if WhatsNew.shouldShow(existingUser: WhatsNew.hasEarlierUse(app)) {
+                showWhatsNew = true
+            }
+            await updates.check()
+        }
         .onChange(of: scenePhase) { old, phase in
             guard phase == .active, old == .background else { return }
+            ReviewPrompt.recordActiveDay()
             Task { await updates.check() }
         }
-        .alert("Update available", isPresented: $updates.showsPrompt) {
+        .sheet(isPresented: $showWhatsNew, onDismiss: { WhatsNew.markSeen() }) {
+            WhatsNewView(features: WhatsNew.currentFeatures) {
+                showWhatsNew = false
+            }
+        }
+        .alert("Update available", isPresented: updatePromptBinding) {
             Button("Update") { updates.openAppStore() }
             Button("Not Now", role: .cancel) { updates.skipAvailableVersion() }
         } message: {
@@ -85,6 +320,16 @@ struct RootView: View {
         }
         #endif
     }
+
+    #if os(iOS)
+    /// The update alert, held back while the What's New sheet is on screen.
+    private var updatePromptBinding: Binding<Bool> {
+        Binding(
+            get: { updates.showsPrompt && !showWhatsNew },
+            set: { updates.showsPrompt = $0 }
+        )
+    }
+    #endif
 
     private var libraryShell: some View {
         VStack(spacing: 0) {
@@ -98,25 +343,223 @@ struct RootView: View {
             }
         }
         .ignoresSafeArea(edges: .bottom)
-        .onAppear {
-            guard !didOpenRestoredFolder else { return }
-            didOpenRestoredFolder = true
-            if let track = app.player.currentTrack {
-                showFolder(for: track)
+    }
+
+    @ViewBuilder
+    private var mainContent: some View {
+        #if os(iOS)
+        if usesTabs {
+            phoneTabs
+        } else {
+            libraryShell
+        }
+        #else
+        libraryShell
+        #endif
+    }
+
+    #if os(iOS)
+    private var phoneTabs: some View {
+        TabView(selection: $selectedTab) {
+            // First tab: the full player, once a song is loaded.
+            if hasCurrentTrack {
+                NowPlayingView(showsCloseButton: false)
+                    .padding(.bottom, keyboardVisible ? 0 : bottomBarHeight)
+                    .modifier(AboveBottomBar(height: keyboardVisible ? 0 : bottomBarHeight))
+                    .tabItem { Label("Now Playing", systemImage: "play.circle") }
+                    .tag(AppTab.nowPlaying)
+            }
+
+            NavigationStack(path: $libraryPath) {
+                libraryTabRoot
+            }
+            .modifier(AboveBottomBar(height: keyboardVisible ? 0 : bottomBarHeight))
+            .tabItem { Label("Library", systemImage: "folder") }
+            .tag(AppTab.library)
+
+            NavigationStack {
+                FavoritesList(focusTrackID: focusedTrackID)
+            }
+            .modifier(AboveBottomBar(height: keyboardVisible ? 0 : bottomBarHeight))
+            .tabItem { Label("Favorites", systemImage: "heart") }
+            .tag(AppTab.favorites)
+
+            // Shown only once songs from the Music app have been added
+            // (Settings › Use Songs on This iPhone asks for access).
+            if hasOnPhoneSongs {
+                NavigationStack {
+                    MediaLibraryList(focusTrackID: focusedTrackID)
+                }
+                .modifier(AboveBottomBar(height: keyboardVisible ? 0 : bottomBarHeight))
+                .tabItem { Label("On iPhone", systemImage: "iphone") }
+                .tag(AppTab.onPhone)
+            }
+
+            NavigationStack {
+                SettingsView(
+                    updates: updates,
+                    chooseFolder: chooseFolder,
+                    showReset: { showResetConfirmation = true },
+                    showWhatsNew: { showWhatsNew = true }
+                )
+            }
+            .modifier(AboveBottomBar(height: keyboardVisible ? 0 : bottomBarHeight))
+            .tabItem { Label("Settings", systemImage: "gearshape") }
+            .tag(AppTab.settings)
+        }
+        .overlay(alignment: .bottom) {
+            if !keyboardVisible {
+                PhoneBottomBar(
+                    selection: $selectedTab,
+                    tabs: visibleTabs,
+                    onSearch: focusSearch
+                )
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bottomBarHeight = $0 }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .musicPlayerFocusSearch)) { _ in
-            focusSearch()
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: keyboardVisible)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardVisible = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: .musicPlayerShowNowPlaying)) { _ in
-            showPlayer = true
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardVisible = false
         }
-        .onReceive(NotificationCenter.default.publisher(for: .musicPlayerRevealTrack)) { note in
-            guard let id = note.object as? UUID,
-                  let track = app.allTracks.first(where: { $0.id == id }) else { return }
-            showFolder(for: track)
+        .onChange(of: hasOnPhoneSongs) { _, has in
+            if !has, selectedTab == .onPhone {
+                selectedTab = .library
+            }
+        }
+        .onChange(of: hasCurrentTrack) { _, has in
+            if !has, selectedTab == .nowPlaying {
+                selectedTab = .library
+            }
         }
     }
+
+    private var hasOnPhoneSongs: Bool {
+        !app.mediaLibrary.tracks.isEmpty
+    }
+
+    private var hasCurrentTrack: Bool {
+        app.player.currentTrack != nil
+    }
+
+    /// The tabs in the bottom bar, in order; Now Playing and On iPhone only when they have content.
+    private var visibleTabs: [AppTab] {
+        var tabs: [AppTab] = []
+        if hasCurrentTrack { tabs.append(.nowPlaying) }
+        tabs += [.library, .favorites]
+        if hasOnPhoneSongs { tabs.append(.onPhone) }
+        tabs.append(.settings)
+        return tabs
+    }
+    #endif
+
+    /// iPhone: switch to the Now Playing tab. iPad and Mac: open the player sheet.
+    private func openPlayer() {
+        #if os(iOS)
+        if usesTabs {
+            if hasCurrentTrack {
+                selectedTab = .nowPlaying
+            }
+            return
+        }
+        #endif
+        showPlayer = true
+    }
+
+    #if os(iOS)
+
+    /// The Library tab's first screen: every folder with songs; tap one to see its songs.
+    private var libraryTabRoot: some View {
+        List {
+            if sidebarFolders.isEmpty {
+                ContentUnavailableView {
+                    Label("No folders yet", systemImage: "folder")
+                } description: {
+                    Text(app.library.isScanning ? app.library.statusMessage : "Add a folder of music to see it here.")
+                } actions: {
+                    Button("Add Folder", action: chooseFolder)
+                }
+            } else {
+                ForEach(sidebarFolders) { item in
+                    NavigationLink(value: item.id) {
+                        sidebarFolderRow(item)
+                    }
+                }
+            }
+            if app.library.isScanning, !app.library.statusMessage.isEmpty, !sidebarFolders.isEmpty {
+                Text(app.library.statusMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Library")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button(action: chooseFolder) {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("Add Folder")
+            }
+        }
+        .searchable(text: $query, isPresented: $searchPresented, placement: .navigationBarDrawer(displayMode: .always), prompt: "Songs, artists, albums")
+        .searchSuggestions {
+            searchSuggestionItems
+        }
+        .onSubmit(of: .search) { rememberSearch() }
+        .navigationDestination(for: String.self) { id in
+            if let item = sidebarFolders.first(where: { $0.id == id }) {
+                FolderContents(folder: item.libraryFolder, relativePath: item.path, query: "", focusTrackID: focusedTrackID, songsOnly: true) { _ in }
+            } else {
+                ContentUnavailableView("Folder not found", systemImage: "folder")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var searchSuggestionItems: some View {
+        if !isSearching {
+            // Before typing: searches made lately.
+            if !recentSearches.isEmpty {
+                Section("Recent Searches") {
+                    ForEach(recentSearches, id: \.self) { text in
+                        Button {
+                            query = text
+                        } label: {
+                            Label {
+                                Text(text).foregroundStyle(Color.primary)
+                            } icon: {
+                                Image(systemName: "magnifyingglass")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .tint(.primary)
+                    }
+                    Button("Clear Recent Searches", role: .destructive) {
+                        recentSearches = []
+                        UserDefaults.standard.removeObject(forKey: Self.recentSearchesKey)
+                    }
+                }
+            }
+        } else if isSearching && matchingSongs.isEmpty {
+            Text("No track found")
+                .foregroundStyle(.secondary)
+        } else if isSearching {
+            ForEach(matchingSongs) { track in
+                Button {
+                    playFromSearch(track)
+                } label: {
+                    Text(highlighted(track.title))
+                        .foregroundStyle(Color.primary)
+                }
+                .tint(.primary)
+            }
+        }
+    }
+    #endif
 
     private var folderBrowser: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -154,6 +597,11 @@ struct RootView: View {
                     }
                     #if os(iOS)
                     Button {
+                        showWiFiTransfer = true
+                    } label: {
+                        Label("Wi-Fi Transfer", systemImage: "wifi")
+                    }
+                    Button {
                         Task { await app.mediaLibrary.requestAccessAndLoad() }
                     } label: {
                         Label(
@@ -173,6 +621,8 @@ struct RootView: View {
                     } label: {
                         Label("Reset", systemImage: "arrow.counterclockwise.circle")
                     }
+                    AppearancePicker()
+                        .pickerStyle(.menu)
                     #if os(iOS)
                     if let version = updates.availableVersion {
                         Button {
@@ -200,21 +650,9 @@ struct RootView: View {
             #if os(iOS)
             .searchable(text: $query, isPresented: $searchPresented, placement: .navigationBarDrawer(displayMode: .always), prompt: "Songs, artists, albums")
             .searchSuggestions {
-                if isSearching && matchingSongs.isEmpty {
-                    Text("No track found")
-                        .foregroundStyle(.secondary)
-                } else if isSearching {
-                    ForEach(matchingSongs) { track in
-                        Button {
-                            playFromSearch(track)
-                        } label: {
-                            Text(highlighted(track.title))
-                                .foregroundStyle(Color.primary)
-                        }
-                        .tint(.primary)
-                    }
-                }
+                searchSuggestionItems
             }
+            .onSubmit(of: .search) { rememberSearch() }
             .onChange(of: searchPresented) { _, presented in
                 guard !presented, let previous = sidebarBeforeSearch else { return }
                 sidebarBeforeSearch = nil
@@ -263,12 +701,6 @@ struct RootView: View {
         #if os(macOS)
         .toolbarBackground(.visible, for: .windowToolbar)
         #endif
-        .confirmationDialog("Reset your library?", isPresented: $showResetConfirmation, titleVisibility: .visible) {
-            Button("Reset Library", role: .destructive, action: resetLibrary)
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("All folders and songs are removed from Cassette. Your music files are not deleted. You can add folders again at any time.")
-        }
     }
 
     private func resetLibrary() {
@@ -277,9 +709,26 @@ struct RootView: View {
         focusedTrackID = nil
         query = ""
         searchPresented = false
+        #if os(iOS)
+        libraryPath = []
+        selectedTab = .library
+        #endif
+    }
+
+    private static let recentSearchesKey = "MusicPlayer.RecentSearches"
+
+    /// Keeps what was typed when a result is played, newest first, up to 8.
+    private func rememberSearch() {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        var list = recentSearches.filter { $0.caseInsensitiveCompare(text) != .orderedSame }
+        list.insert(text, at: 0)
+        recentSearches = Array(list.prefix(8))
+        UserDefaults.standard.set(recentSearches, forKey: Self.recentSearchesKey)
     }
 
     private func playFromSearch(_ track: Track) {
+        rememberSearch()
         #if os(iOS)
         sidebarBeforeSearch = nil
         #endif
@@ -287,10 +736,31 @@ struct RootView: View {
         query = ""
         searchPresented = false
         showFolder(for: track)
+        #if os(iOS)
+        // iPhone: go straight to the full player; the song's folder waits under Library.
+        if usesTabs {
+            selectedTab = .nowPlaying
+        }
+        #endif
     }
 
     private func showFolder(for track: Track) {
         focusedTrackID = track.id
+        #if os(iOS)
+        if usesTabs {
+            if track.isMediaLibraryItem {
+                selectedTab = .onPhone
+                return
+            }
+            if app.favorites.contains(track), selectedTab == .favorites {
+                return
+            }
+            let parent = (track.relativePath as NSString).deletingLastPathComponent
+            selectedTab = .library
+            libraryPath = [SidebarFolder.id(folderID: track.folderID, path: parent)]
+            return
+        }
+        #endif
         if track.isMediaLibraryItem {
             selectedSidebarID = SidebarSpecial.onThisPhone.rawValue
             return
@@ -449,6 +919,15 @@ struct RootView: View {
 
     private func focusSearch() {
         #if os(iOS)
+        if usesTabs {
+            selectedTab = .library
+            libraryPath = []
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                searchPresented = true
+                activateSearchField()
+            }
+            return
+        }
         if sizeClass == .compact {
             if sidebarBeforeSearch == nil {
                 sidebarBeforeSearch = selectedSidebarID
@@ -488,6 +967,18 @@ struct RootView: View {
     }
     #endif
 
+    /// Asks StoreKit for the rating prompt when `ReviewPrompt` says the moment is right.
+    private func askForReviewIfAppropriate() {
+        guard ReviewPrompt.shouldAsk(isPlaying: app.player.isPlaying) else { return }
+        Task { @MainActor in
+            // Let the navigation finish first, and check again: playback may have started meanwhile.
+            try? await Task.sleep(for: .seconds(1))
+            guard ReviewPrompt.shouldAsk(isPlaying: app.player.isPlaying) else { return }
+            ReviewPrompt.markAsked()
+            requestReview()
+        }
+    }
+
     private func chooseFolder() {
         #if os(macOS)
         app.library.pickFolders()
@@ -496,6 +987,305 @@ struct RootView: View {
         #endif
     }
 }
+
+#if os(iOS)
+private enum AppTab: Hashable {
+    case nowPlaying, library, favorites, onPhone, settings
+
+    var title: String {
+        switch self {
+        case .nowPlaying: return "Now Playing"
+        case .library: return "Library"
+        case .favorites: return "Favorites"
+        case .onPhone: return "On iPhone"
+        case .settings: return "Settings"
+        }
+    }
+
+    func symbol(selected: Bool) -> String {
+        switch self {
+        case .nowPlaying: return selected ? "play.circle.fill" : "play.circle"
+        case .library: return selected ? "folder.fill" : "folder"
+        case .favorites: return selected ? "heart.fill" : "heart"
+        case .onPhone: return "iphone"
+        case .settings: return selected ? "gearshape.fill" : "gearshape"
+        }
+    }
+}
+
+/// Settings tab (iPhone): the folder and library actions that sit under the sidebar on iPad.
+private struct SettingsView: View {
+    @EnvironmentObject private var app: AppModel
+    @ObservedObject var updates: UpdateChecker
+    @State private var checkingForUpdates = false
+    @State private var updateStatus: String?
+    var chooseFolder: () -> Void
+    var showReset: () -> Void
+    var showWhatsNew: () -> Void
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(app.library.folders) { folder in
+                    Label(folder.name, systemImage: "folder")
+                }
+                .onDelete { offsets in
+                    let folders = offsets.map { app.library.folders[$0] }
+                    folders.forEach(app.library.remove)
+                }
+                Button(action: chooseFolder) {
+                    Label("Add Folder", systemImage: "folder.badge.plus")
+                }
+                NavigationLink {
+                    WiFiTransferView()
+                } label: {
+                    Label("Wi-Fi Transfer", systemImage: "wifi")
+                }
+                Button {
+                    app.library.rescanAll()
+                } label: {
+                    Label("Rescan", systemImage: "arrow.clockwise")
+                }
+                .disabled(app.library.isScanning || app.library.folders.isEmpty)
+            } header: {
+                Text("Music Folders")
+            } footer: {
+                if !app.library.statusMessage.isEmpty {
+                    Text(app.library.statusMessage)
+                } else if !app.library.folders.isEmpty {
+                    Text("Swipe left on a folder to remove it from Cassette. Your files are not deleted.")
+                }
+            }
+
+            Section {
+                Button {
+                    Task { await app.mediaLibrary.requestAccessAndLoad() }
+                } label: {
+                    Label(
+                        app.mediaLibrary.isEnabled ? "Refresh On This iPhone" : "Use Songs on This iPhone",
+                        systemImage: "music.note.house"
+                    )
+                }
+            } header: {
+                Text("Music App")
+            } footer: {
+                if !app.mediaLibrary.statusMessage.isEmpty {
+                    Text(app.mediaLibrary.statusMessage)
+                }
+            }
+
+            Section("Sound") {
+                NavigationLink {
+                    EqualizerView()
+                } label: {
+                    LabeledContent {
+                        Text(app.player.eqPreset.title)
+                    } label: {
+                        Label("Equalizer", systemImage: "slider.vertical.3")
+                    }
+                }
+            }
+
+            Section {
+                AppearanceSwitch()
+                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+            } header: {
+                Text("Appearance")
+            }
+
+            Section("Library") {
+                Button(role: .destructive, action: showReset) {
+                    Label("Reset Library", systemImage: "arrow.counterclockwise.circle")
+                }
+            }
+
+            Section("About") {
+                LabeledContent("Version", value: versionText)
+                if !WhatsNew.currentFeatures.isEmpty {
+                    Button(action: showWhatsNew) {
+                        Label("What\u{2019}s New", systemImage: "sparkles")
+                    }
+                }
+                NavigationLink {
+                    MoreAppsView()
+                } label: {
+                    Label("More from Mujassir", systemImage: "square.grid.2x2")
+                }
+                if let version = updates.availableVersion {
+                    Button {
+                        updates.openAppStore()
+                    } label: {
+                        Label("Update to \(version)", systemImage: "arrow.down.circle")
+                    }
+                } else {
+                    Button {
+                        Task { await checkForUpdates() }
+                    } label: {
+                        HStack {
+                            Label("Check for Updates", systemImage: "arrow.triangle.2.circlepath")
+                            Spacer()
+                            if checkingForUpdates {
+                                ProgressView()
+                            } else if let updateStatus {
+                                Text(updateStatus)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .disabled(checkingForUpdates)
+                }
+                Link(destination: UpdateChecker.writeReviewURL) {
+                    Label("Rate Cassette", systemImage: "star")
+                }
+                if let url = URL(string: "https://mujassir.com/cassette/support") {
+                    Link(destination: url) {
+                        Label("Support & Feedback", systemImage: "questionmark.circle")
+                    }
+                }
+                if let url = URL(string: "https://mujassir.com/cassette/privacy") {
+                    Link(destination: url) {
+                        Label("Privacy Policy", systemImage: "hand.raised")
+                    }
+                }
+            }
+        }
+        .navigationTitle("Settings")
+    }
+
+    private func checkForUpdates() async {
+        checkingForUpdates = true
+        updateStatus = nil
+        let result = await updates.checkForUpdate(force: true)
+        checkingForUpdates = false
+        switch result {
+        case .upToDate: updateStatus = "Up to date"
+        case .failed: updateStatus = "Couldn\u{2019}t check"
+        case .updateAvailable, nil: updateStatus = nil
+        }
+    }
+
+    private var versionText: String {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        return build.isEmpty ? WhatsNew.currentVersion : "\(WhatsNew.currentVersion) (\(build))"
+    }
+}
+
+/// Shown over the app while a ZIP album is unpacked.
+private struct ImportProgressBanner: View {
+    let progress: Double
+    let message: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(message)
+                .font(.footnote.weight(.medium))
+                .lineLimit(1)
+            ProgressView(value: progress)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 360)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        .padding(.horizontal)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Hides the system tab bar and keeps a tab's content clear of the custom bottom bar.
+private struct AboveBottomBar: ViewModifier {
+    var height: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar(.hidden, for: .tabBar)
+            // Every list and scroll view in the tab can scroll its last rows clear of the
+            // bar, with a little breathing room above it.
+            .contentMargins(.bottom, height > 0 ? height + 16 : 0, for: .scrollContent)
+            .contentMargins(.bottom, height > 0 ? height : 0, for: .scrollIndicators)
+    }
+}
+
+/// iPhone bottom bar: the tab buttons in one glass panel. Now Playing is its own tab.
+private struct PhoneBottomBar: View {
+    @EnvironmentObject private var app: AppModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Binding var selection: AppTab
+    var tabs: [AppTab]
+    var onSearch: () -> Void
+    @Namespace private var selectionPill
+
+    var body: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 0) {
+                ForEach(tabs, id: \.self) { tab in
+                    tabButton(tab)
+                }
+            }
+            .padding(4)
+            .modifier(BarGlass(cornerRadius: 31, shadowOpacity: colorScheme == .dark ? 0.5 : 0.12))
+
+            // Search the whole library from any tab.
+            Button(action: onSearch) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: 62, height: 62)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .modifier(BarGlass(cornerRadius: 31, shadowOpacity: colorScheme == .dark ? 0.5 : 0.12))
+            .accessibilityLabel("Search")
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 2)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: tabs)
+    }
+
+    private func tabButton(_ tab: AppTab) -> some View {
+        let selected = selection == tab
+        return Button {
+            withAnimation(.snappy(duration: 0.25)) { selection = tab }
+        } label: {
+            Image(systemName: tab.symbol(selected: selected))
+                .font(.system(size: 22, weight: .medium))
+            .foregroundStyle(selected ? Color.accentColor : Color.primary)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.08))
+                        .matchedGeometryEffect(id: "pill", in: selectionPill)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tab.title)
+        .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+    }
+}
+
+/// Liquid Glass on iOS 26, like system bars; a material panel before that.
+private struct BarGlass: ViewModifier {
+    var cornerRadius: CGFloat
+    var shadowOpacity: Double
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background {
+                shape
+                    .fill(.regularMaterial)
+                    .shadow(color: .black.opacity(shadowOpacity), radius: 12, y: 4)
+            }
+        }
+    }
+}
+
+#endif
 
 private enum SidebarSpecial: String {
     case favorites = "__favorites__"
@@ -517,6 +1307,7 @@ private struct SidebarFolder: Identifiable, Hashable {
 private struct WelcomeView: View {
     @EnvironmentObject private var app: AppModel
     var chooseFolder: () -> Void
+    var openWiFiTransfer: () -> Void
     var useOnDeviceLibrary: () -> Void
 
     var body: some View {
@@ -538,6 +1329,10 @@ private struct WelcomeView: View {
                 Button("Use Songs on This iPhone", action: useOnDeviceLibrary)
                     .buttonStyle(.bordered)
                     .controlSize(.large)
+                Button(action: openWiFiTransfer) {
+                    Label("Add from a Computer over Wi-Fi", systemImage: "wifi")
+                }
+                .font(.subheadline)
                 if app.mediaLibrary.isLoading {
                     ProgressView("Checking music on this iPhone…")
                         .font(.footnote)
@@ -551,7 +1346,7 @@ private struct WelcomeView: View {
                 }
                 #endif
             }
-            Text("Tip: Share or AirDrop audio into Cassette, or pick files from Downloads.")
+            Text("Tip: Share or AirDrop audio or a ZIP album into Cassette, or pick files from Downloads.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -1199,196 +1994,561 @@ private struct PageSizedSheet: ViewModifier {
 struct NowPlayingView: View {
     @EnvironmentObject private var app: AppModel
     @Environment(\.dismiss) private var dismiss
+    @State private var showEqualizer = false
+    /// False when shown as the iPhone Now Playing tab rather than a sheet.
+    var showsCloseButton = true
 
     private let audiobookRates: [Float] = [0.8, 1, 1.25, 1.5, 1.75, 2]
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 20) {
-                    if let track = app.player.currentTrack {
-                        ArtworkView(track: track, side: 280)
-                            .shadow(radius: 16, y: 8)
-                        VStack(spacing: 4) {
-                            Text(track.title)
-                                .font(.title2.bold())
-                                .multilineTextAlignment(.center)
-                            Text(track.artist)
-                                .font(.title3)
-                                .foregroundStyle(.secondary)
-                            Text(track.album)
-                                .font(.subheadline)
-                                .foregroundStyle(.tertiary)
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                topBar
+                if let track = app.player.currentTrack {
+                    Spacer(minLength: 8)
+                    artwork(track, in: geo.size)
+                    Spacer(minLength: 16)
+                    titleRow(track)
+                    optionsRow
+                        .padding(.top, 14)
+                    Spacer(minLength: 12)
+                    seekSection
+                    transport
+                        .padding(.top, 6)
+                } else {
+                    Spacer()
+                    ContentUnavailableView("Nothing playing", systemImage: "music.note")
+                    Spacer()
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
+            .frame(maxWidth: 560)
+            .frame(maxWidth: .infinity)
+        }
+        .background { ArtworkBackdrop() }
+        .sheet(isPresented: $showEqualizer) {
+            NavigationStack {
+                EqualizerView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showEqualizer = false }
                         }
-                        VStack(spacing: 6) {
-                            SeekBar()
-                            HStack {
-                                Text(formatTime(app.player.currentTime))
-                                Spacer()
-                                Text(formatTime(app.player.duration))
-                            }
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        }
-                        HStack(spacing: 28) {
-                            if app.player.listeningMode == .music {
-                                control("shuffle", active: app.player.shuffle, label: "Shuffle") {
-                                    app.player.toggleShuffle()
-                                }
-                            } else {
-                                control("gobackward.15", label: "Skip back 15 seconds") {
-                                    app.player.skipBackward()
-                                }
-                            }
-                            control("backward.fill", label: app.player.listeningMode == .audiobook ? "Previous chapter" : "Previous") {
-                                app.player.previous()
-                            }
-                            Button {
-                                app.player.toggle()
-                            } label: {
-                                Image(systemName: app.player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                                    .font(.system(size: 64))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(app.player.isPlaying ? "Pause" : "Play")
-                            control("forward.fill", label: app.player.listeningMode == .audiobook ? "Next chapter" : "Next") {
-                                app.player.next()
-                            }
-                            if app.player.listeningMode == .music {
-                                control(app.player.repeatMode.symbol, active: app.player.repeatMode != .off, label: app.player.repeatMode.label) {
-                                    app.player.cycleRepeat()
-                                }
-                            } else {
-                                control("goforward.30", label: "Skip forward 30 seconds") {
-                                    app.player.skipForward()
-                                }
-                            }
-                        }
-                        HStack(spacing: 20) {
-                            Button {
-                                app.toggleFavorite(track)
-                            } label: {
-                                Image(systemName: app.favorites.contains(track) ? "heart.fill" : "heart")
-                                    .font(.title2)
-                                    .foregroundStyle(app.favorites.contains(track) ? Color.red : Color.primary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Favorite")
-
-                            Menu {
-                                Button("Music") { app.player.setListeningMode(.music) }
-                                Button("Audiobook") { app.player.setListeningMode(.audiobook) }
-                            } label: {
-                                Label(app.player.listeningMode.label, systemImage: app.player.listeningMode == .audiobook ? "headphones" : "music.note")
-                            }
-
-                            Menu {
-                                ForEach([5, 15, 30, 45, 60], id: \.self) { minutes in
-                                    Button("\(minutes) minutes") {
-                                        app.player.startSleepTimer(.minutes(minutes))
-                                    }
-                                }
-                                Button("End of track") {
-                                    app.player.startSleepTimer(.endOfTrack)
-                                }
-                                if app.player.sleepTimerActive {
-                                    Button("Cancel timer", role: .destructive) {
-                                        app.player.cancelSleepTimer()
-                                    }
-                                }
-                            } label: {
-                                if let remaining = app.player.sleepRemaining, app.player.sleepTimerActive {
-                                    Label(formatTime(remaining), systemImage: "moon.zzz")
-                                } else {
-                                    Label("Sleep", systemImage: "moon.zzz")
-                                }
-                            }
-
-                            Menu {
-                                ForEach(EQPreset.allCases) { preset in
-                                    Button {
-                                        app.player.eqPreset = preset
-                                    } label: {
-                                        if app.player.eqPreset == preset {
-                                            Label(preset.title, systemImage: "checkmark")
-                                        } else {
-                                            Text(preset.title)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                Label("EQ", systemImage: "slider.horizontal.3")
-                            }
-                        }
-                        .padding(.top, 4)
-
-                        if app.player.listeningMode == .audiobook {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Speed")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                HStack {
-                                    ForEach(audiobookRates, id: \.self) { rate in
-                                        Button {
-                                            app.player.setPlaybackRate(rate)
-                                        } label: {
-                                            Text(rateLabel(rate))
-                                                .font(.subheadline.weight(app.player.playbackRate == rate ? .bold : .regular))
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 6)
-                                                .background(
-                                                    Capsule()
-                                                        .fill(app.player.playbackRate == rate ? Color.accentColor.opacity(0.2) : Color.clear)
-                                                )
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    } else {
-                        ContentUnavailableView("Nothing playing", systemImage: "music.note")
                     }
-                }
-                .padding(.horizontal, 24)
-                .padding(.top, 12)
-                .padding(.bottom, 24)
-                .frame(maxWidth: 560)
-                .frame(maxWidth: .infinity, alignment: .top)
             }
-            .navigationTitle("Now Playing")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
+            .environmentObject(app)
+            #if os(macOS)
+            .frame(minWidth: 520, minHeight: 520)
             #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
         }
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 720)
         #endif
     }
 
-    private func rateLabel(_ rate: Float) -> String {
-        if rate == 1 { return "1×" }
-        if rate == floor(rate) { return String(format: "%.0f×", rate) }
-        return String(format: "%.2g×", rate)
+    // MARK: Parts
+
+    private var topBar: some View {
+        HStack {
+            if showsCloseButton {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.title3.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+            } else {
+                Color.clear.frame(width: 44, height: 44)
+            }
+            Spacer()
+            VStack(spacing: 1) {
+                Text(app.player.listeningMode == .audiobook ? "Audiobook" : "Now Playing")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                if let album = app.player.currentTrack?.album, !album.isEmpty {
+                    Text(album)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+            // Balances the close button so the heading stays centred.
+            Color.clear.frame(width: 44, height: 44)
+        }
+        .padding(.top, 8)
     }
 
-    private func control(_ symbol: String, active: Bool = false, label: String, action: @escaping () -> Void) -> some View {
+    private func artwork(_ track: Track, in size: CGSize) -> some View {
+        let side = max(min(size.width - 48, size.height * 0.42, 420), 120)
+        return ArtworkView(track: track, side: side)
+            .scaleEffect(app.player.isPlaying ? 1 : 0.86)
+            .shadow(color: .black.opacity(app.player.isPlaying ? 0.35 : 0.18), radius: app.player.isPlaying ? 24 : 12, y: 10)
+            .animation(.spring(response: 0.45, dampingFraction: 0.75), value: app.player.isPlaying)
+            .frame(maxWidth: .infinity)
+    }
+
+    private func titleRow(_ track: Track) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title)
+                    .font(.title2.bold())
+                    .lineLimit(2)
+                Text(track.artist)
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                app.toggleFavorite(track)
+            } label: {
+                Image(systemName: app.favorites.contains(track) ? "heart.fill" : "heart")
+                    .font(.title2)
+                    .foregroundStyle(app.favorites.contains(track) ? Color.red : Color.primary)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(app.favorites.contains(track) ? "Remove from Favorites" : "Add to Favorites")
+        }
+    }
+
+    private var seekSection: some View {
+        VStack(spacing: 2) {
+            SeekBar(barHeight: 28, trackColor: Color.primary.opacity(0.15))
+            HStack {
+                Text(formatTime(app.player.currentTime))
+                Spacer()
+                Text("-" + formatTime(max(app.player.duration - app.player.currentTime, 0)))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private var transport: some View {
+        HStack {
+            if app.player.listeningMode == .music {
+                control("shuffle", active: app.player.shuffle, size: 20, label: "Shuffle") {
+                    app.player.toggleShuffle()
+                }
+            } else {
+                control("gobackward.15", size: 24, label: "Skip back 15 seconds") {
+                    app.player.skipBackward()
+                }
+            }
+            Spacer()
+            control("backward.fill", size: 32, label: app.player.listeningMode == .audiobook ? "Previous chapter" : "Previous") {
+                app.player.previous()
+            }
+            Spacer()
+            Button {
+                app.player.toggle()
+            } label: {
+                Image(systemName: app.player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    .font(.system(size: 72))
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(app.player.isPlaying ? "Pause" : "Play")
+            Spacer()
+            control("forward.fill", size: 32, label: app.player.listeningMode == .audiobook ? "Next chapter" : "Next") {
+                app.player.next()
+            }
+            Spacer()
+            if app.player.listeningMode == .music {
+                control(app.player.repeatMode.symbol, active: app.player.repeatMode != .off, size: 20, label: app.player.repeatMode.label) {
+                    app.player.cycleRepeat()
+                }
+            } else {
+                control("goforward.30", size: 24, label: "Skip forward 30 seconds") {
+                    app.player.skipForward()
+                }
+            }
+        }
+    }
+
+    /// Listening mode, speed (audiobooks, beside the mode), sleep timer, EQ (iPad and Mac) and AirPlay.
+    private var optionsRow: some View {
+        HStack(alignment: .top, spacing: 0) {
+            Menu {
+                Picker("Listening mode", selection: Binding(
+                    get: { app.player.listeningMode },
+                    set: { app.player.setListeningMode($0) }
+                )) {
+                    Label("Music", systemImage: "music.note").tag(ListeningMode.music)
+                    Label("Audiobook", systemImage: "headphones").tag(ListeningMode.audiobook)
+                }
+            } label: {
+                option(
+                    app.player.listeningMode == .audiobook ? "headphones" : "music.note",
+                    app.player.listeningMode.label
+                )
+            }
+
+            if app.player.listeningMode == .audiobook {
+                Menu {
+                    Picker("Speed", selection: Binding(
+                        get: { app.player.playbackRate },
+                        set: { app.player.setPlaybackRate($0) }
+                    )) {
+                        ForEach(audiobookRates, id: \.self) { rate in
+                            Text(rateLabel(rate)).tag(rate)
+                        }
+                    }
+                } label: {
+                    option("gauge.with.dots.needle.67percent", rateLabel(app.player.playbackRate), active: app.player.playbackRate != 1)
+                }
+            }
+
+            Menu {
+                ForEach([5, 15, 30, 45, 60], id: \.self) { minutes in
+                    Button("\(minutes) minutes") {
+                        app.player.startSleepTimer(.minutes(minutes))
+                    }
+                }
+                Button("End of track") {
+                    app.player.startSleepTimer(.endOfTrack)
+                }
+                if app.player.sleepTimerActive {
+                    Button("Cancel timer", role: .destructive) {
+                        app.player.cancelSleepTimer()
+                    }
+                }
+            } label: {
+                if let remaining = app.player.sleepRemaining, app.player.sleepTimerActive {
+                    option("moon.zzz.fill", formatTime(remaining), active: true)
+                } else {
+                    option("moon.zzz", "Sleep")
+                }
+            }
+
+            // On iPhone the equalizer lives in Settings; iPad and Mac have no Settings tab.
+            if !isPhone {
+                Menu {
+                    Picker("EQ", selection: Binding(
+                        get: { app.player.eqPreset },
+                        set: { app.player.eqPreset = $0 }
+                    )) {
+                        ForEach(EQPreset.presets + [.custom]) { preset in
+                            Text(preset.title).tag(preset)
+                        }
+                    }
+                    Divider()
+                    Button {
+                        showEqualizer = true
+                    } label: {
+                        Label("Edit Equalizer…", systemImage: "slider.vertical.3")
+                    }
+                } label: {
+                    option("slider.horizontal.3", app.player.eqPreset == .off ? "EQ" : app.player.eqPreset.title, active: app.player.eqPreset != .off)
+                }
+
+            }
+
+            #if os(iOS)
+            VStack(spacing: 4) {
+                RoutePicker()
+                    .frame(width: 28, height: 28)
+                Text("AirPlay")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
+            #endif
+        }
+        .tint(.primary)
+    }
+
+    private var isPhone: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+
+    private func option(_ symbol: String, _ title: String, active: Bool = false) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .frame(height: 28)
+            Text(title)
+                .font(.caption2)
+                .lineLimit(1)
+        }
+        .foregroundStyle(active ? Color.accentColor : Color.secondary)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+    }
+
+    private func rateLabel(_ rate: Float) -> String {
+        // %g keeps 1.25 and 1.75 exact and drops trailing zeros (1×, 0.8×, 2×).
+        String(format: "%g×", rate)
+    }
+
+    private func control(_ symbol: String, active: Bool = false, size: CGFloat, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.title2)
+                .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(active ? Color.accentColor : Color.primary)
-                .frame(width: 36, height: 36)
+                .frame(width: 48, height: 48)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 }
+
+/// Presets and a 10-band manual equalizer. Moving a band switches to Custom.
+struct EqualizerView: View {
+    @EnvironmentObject private var app: AppModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(EQPreset.presets + [.custom]) { preset in
+                            Button {
+                                withAnimation(.snappy) { app.player.eqPreset = preset }
+                            } label: {
+                                Text(preset.title)
+                                    .font(.subheadline.weight(app.player.eqPreset == preset ? .semibold : .regular))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .foregroundStyle(app.player.eqPreset == preset ? Color.white : Color.primary)
+                                    .background(
+                                        Capsule().fill(app.player.eqPreset == preset ? Color.accentColor : Color.secondary.opacity(0.15))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(app.player.eqPreset == preset ? .isSelected : [])
+                            .id(preset)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+                .onAppear { proxy.scrollTo(app.player.eqPreset, anchor: .center) }
+                .onChange(of: app.player.eqPreset) { _, preset in
+                    withAnimation { proxy.scrollTo(preset, anchor: .center) }
+                }
+                }
+
+                EQBandsView(
+                    gains: app.player.activeEQGains,
+                    active: app.player.eqPreset != .off,
+                    onChange: setGain
+                )
+                .frame(height: 300)
+                .padding(.horizontal, 12)
+
+                Text("Drag a bar up or down to boost or cut that range. Double-tap a bar to reset it.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 20)
+
+                if app.player.eqPreset != .off {
+                    Button("Reset to Default") {
+                        withAnimation(.snappy) {
+                            app.player.customEQGains = Array(repeating: 0, count: Equalizer.frequencies.count)
+                            app.player.eqPreset = .off
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+            }
+            .padding(.vertical, 16)
+        }
+        .navigationTitle("Equalizer")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+
+    /// Starts Custom from whatever is playing now, then changes one band.
+    private func setGain(_ index: Int, _ gain: Float) {
+        var gains = app.player.activeEQGains
+        gains[index] = gain
+        app.player.customEQGains = gains
+        if app.player.eqPreset != .custom {
+            app.player.eqPreset = .custom
+        }
+    }
+}
+
+/// Ten vertical bars with a response curve through them; drag anywhere in a column.
+private struct EQBandsView: View {
+    var gains: [Float]
+    var active: Bool
+    var onChange: (Int, Float) -> Void
+
+    private let labelHeight: CGFloat = 20
+    private let range = Equalizer.range
+
+    var body: some View {
+        GeometryReader { geo in
+            let count = Equalizer.frequencies.count
+            let column = geo.size.width / CGFloat(count)
+            let top = labelHeight
+            let height = geo.size.height - labelHeight * 2
+            let y: (Float) -> CGFloat = { gain in
+                top + height * CGFloat((range.upperBound - gain) / (range.upperBound - range.lowerBound))
+            }
+            let points = gains.indices.map { CGPoint(x: column * (CGFloat($0) + 0.5), y: y(gains[$0])) }
+
+            ZStack(alignment: .topLeading) {
+                // Grid: +12, +6, 0, -6, -12 dB.
+                ForEach([12, 6, 0, -6, -12] as [Float], id: \.self) { level in
+                    Path { path in
+                        path.move(to: CGPoint(x: 0, y: y(level)))
+                        path.addLine(to: CGPoint(x: geo.size.width, y: y(level)))
+                    }
+                    .stroke(Color.secondary.opacity(level == 0 ? 0.45 : 0.18), style: StrokeStyle(lineWidth: 1, dash: level == 0 ? [] : [3, 4]))
+                }
+
+                // Tracks and the filled part from 0 dB to each band's gain.
+                ForEach(gains.indices, id: \.self) { index in
+                    let x = column * (CGFloat(index) + 0.5)
+                    Capsule()
+                        .fill(Color.secondary.opacity(0.15))
+                        .frame(width: 6, height: height)
+                        .position(x: x, y: top + height / 2)
+                    let zero = y(0)
+                    let value = y(gains[index])
+                    Capsule()
+                        .fill(active ? Color.accentColor.opacity(0.55) : Color.secondary.opacity(0.3))
+                        .frame(width: 6, height: max(abs(value - zero), 0.1))
+                        .position(x: x, y: (value + zero) / 2)
+                }
+
+                // Smooth response curve through every band (Catmull-Rom).
+                Path { path in
+                    guard let first = points.first else { return }
+                    path.move(to: first)
+                    for i in 1..<points.count {
+                        let p0 = points[max(i - 2, 0)], p1 = points[i - 1]
+                        let p2 = points[i], p3 = points[min(i + 1, points.count - 1)]
+                        let c1 = CGPoint(x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6)
+                        let c2 = CGPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6)
+                        path.addCurve(to: p2, control1: c1, control2: c2)
+                    }
+                }
+                .stroke(active ? Color.accentColor : Color.secondary, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+
+                // Thumbs, gain labels and frequency labels.
+                ForEach(gains.indices, id: \.self) { index in
+                    let x = column * (CGFloat(index) + 0.5)
+                    Circle()
+                        .fill(Color.white)
+                        .overlay(Circle().stroke(active ? Color.accentColor : Color.secondary, lineWidth: 2.5))
+                        .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
+                        .frame(width: 22, height: 22)
+                        .position(points[index])
+                    Text(gainLabel(gains[index]))
+                        .font(.caption2.monospacedDigit().weight(.medium))
+                        .foregroundStyle(gains[index] == 0 ? Color.secondary : Color.primary)
+                        .position(x: x, y: labelHeight / 2)
+                    Text(frequencyLabel(Equalizer.frequencies[index]))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .position(x: x, y: geo.size.height - labelHeight / 2)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let index = min(max(Int(value.startLocation.x / column), 0), count - 1)
+                        let fraction = Float((value.location.y - top) / max(height, 1))
+                        var gain = range.upperBound - fraction * (range.upperBound - range.lowerBound)
+                        gain = min(max((gain * 2).rounded() / 2, range.lowerBound), range.upperBound)
+                        if gain != gains[index] { onChange(index, gain) }
+                    }
+            )
+            .simultaneousGesture(
+                SpatialTapGesture(count: 2)
+                    .onEnded { value in
+                        let index = min(max(Int(value.location.x / column), 0), count - 1)
+                        onChange(index, 0)
+                    }
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Equalizer bands")
+            .accessibilityValue(zip(Equalizer.frequencies, gains).map { "\(frequencyLabel($0)) hertz \(gainLabel($1)) decibels" }.joined(separator: ", "))
+        }
+    }
+
+    private func gainLabel(_ gain: Float) -> String {
+        if gain == 0 { return "0" }
+        let text = gain == gain.rounded() ? String(format: "%.0f", abs(gain)) : String(format: "%.1f", abs(gain))
+        return (gain > 0 ? "+" : "−") + text
+    }
+
+    private func frequencyLabel(_ frequency: Float) -> String {
+        frequency >= 1_000 ? String(format: "%.0fk", frequency / 1_000) : String(format: "%.0f", frequency)
+    }
+}
+
+/// The current song's artwork, blurred behind Now Playing; plain background without artwork.
+private struct ArtworkBackdrop: View {
+    @EnvironmentObject private var app: AppModel
+
+    var body: some View {
+        ZStack {
+            #if os(iOS)
+            Color(uiColor: .systemBackground)
+            #else
+            Color(nsColor: .windowBackgroundColor)
+            #endif
+            if let track = app.player.currentTrack, let image = app.player.artworkImage(for: track) {
+                GeometryReader { geo in
+                    platformImage(image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .blur(radius: 70)
+                        .opacity(0.6)
+                        .clipped()
+                }
+                Rectangle().fill(.ultraThinMaterial)
+            }
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.4), value: app.player.currentTrack?.id)
+    }
+
+    private func platformImage(_ image: PlatformImage) -> Image {
+        #if os(iOS)
+        Image(uiImage: image)
+        #else
+        Image(nsImage: image)
+        #endif
+    }
+}
+
+#if os(iOS)
+/// The system AirPlay / Bluetooth output picker.
+private struct RoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.tintColor = .secondaryLabel
+        view.activeTintColor = .tintColor
+        view.prioritizesVideoDevices = false
+        return view
+    }
+
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
+#endif
 
 private struct SeekBar: View {
     @EnvironmentObject private var app: AppModel

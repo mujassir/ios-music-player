@@ -11,6 +11,8 @@ final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
     static let appStoreID = "6838230184"
     static let appStoreURL = URL(string: "itms-apps://apps.apple.com/app/id\(appStoreID)")!
+    /// Opens the App Store's "Write a Review" page for Cassette.
+    static let writeReviewURL = URL(string: "itms-apps://apps.apple.com/app/id\(appStoreID)?action=write-review")!
 
     /// The newer version on the App Store, if there is one this device can install.
     @Published private(set) var availableVersion: String?
@@ -40,27 +42,41 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
+    enum CheckResult {
+        case updateAvailable(String)
+        case upToDate
+        case failed
+    }
+
     /// Checks at most once a day unless `force` is true. Failures are silent.
     func check(force: Bool = false) async {
+        await checkForUpdate(force: force)
+    }
+
+    /// Checks now (or at most once a day unless `force`) and says what it found;
+    /// nil when the daily check was skipped.
+    @discardableResult
+    func checkForUpdate(force: Bool) async -> CheckResult? {
         if !force, let last = defaults.object(forKey: Key.lastCheck) as? Date,
            Date().timeIntervalSince(last) < checkInterval {
-            return
+            return nil
         }
 
-        guard let release = await fetchRelease() else { return }
+        guard let release = await fetchRelease() else { return .failed }
         defaults.set(Date(), forKey: Key.lastCheck)
         defaults.set(release.version, forKey: Key.latestVersion)
 
         guard Self.isVersion(release.version, newerThan: currentVersion),
               Self.canInstall(minimumOS: release.minimumOsVersion) else {
             availableVersion = nil
-            return
+            return .upToDate
         }
 
         availableVersion = release.version
         if force || defaults.string(forKey: Key.skippedVersion) != release.version {
             showsPrompt = true
         }
+        return .updateAvailable(release.version)
     }
 
     func skipAvailableVersion() {
